@@ -5,13 +5,14 @@ clang-cl, CMake and Ninja on the GitHub runner.
 
 ## Build on GitHub
 
-1. In the repository's **Settings → Secrets and variables → Actions**, set `VPW64DELUXE_ROM_URL`
-   to an authorized private HTTPS download URL for the Deluxe ROM. The URL must be valid for the
-   run and return the file directly. The build checks the SHA-1 in the [README](../README.md).
-2. Under **Actions → Windows x64 portable**, select **Run workflow**. A push that changes the
-   Windows build setup runs the recompiler toolchain check. A manual run also compiles the game and
-   checks the extracted ZIP for x64 binaries, app-local DLLs, and sampled ROM bytes.
-3. Download **VPW64Deluxe-Windows-x64.zip** from the successful run's **Artifacts** section.
+1. Under **Actions → Windows x64 portable**, select **Run workflow**. Set `rom_ref` to the
+   repository branch, tag, or commit containing `vpw64deluxe.z64.part01`,
+   `vpw64deluxe.z64.part02`, and `vpw64deluxe.z64.part03`. It defaults to `main`.
+2. The runner checks out the three parts, concatenates them in numerical order, and compares the
+   SHA-1 with the value in the [README](../README.md). It then builds the game, checks the extracted
+   ZIP for x64 binaries, runtime DLLs, and sampled ROM bytes, and attempts a timed launch.
+   A push that changes the Windows build setup runs the recompiler toolchain check.
+3. Download **Ultimate-VPW-Deluxe-Windows-x64.zip** from the successful run's **Artifacts** section.
 
 ## Play on Windows
 
@@ -19,8 +20,9 @@ Extract the ZIP on a Windows 10 or 11 x64 PC with a Direct3D 12-capable graphics
 extracted folder and double-click **VPW64Deluxe.exe**. On the first launch, choose **Browse for ROM**,
 select your local Deluxe `.z64` file, and press **PLAY**. The ZIP carries the runtime DLLs and
 `portable.txt`, which keeps settings and saves in the extracted folder. The Actions package check
-covers the Windows executable and its dependencies. A graphics and gameplay check uses a Windows PC
-with a compatible graphics card.
+covers the Windows executable and its dependencies. The timed launch reports when the runner
+lacks a compatible graphics device. A graphics and gameplay check uses a Windows PC with a
+compatible graphics card.
 
 ## Build from the local kit
 

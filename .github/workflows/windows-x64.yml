@@ -10,8 +10,15 @@ on:
       - 'setup.sh'
       - 'tools/recomp_loop.py'
       - 'tools/regen.sh'
+      - 'tools/release_scan.py'
       - 'tools/windows/**'
   workflow_dispatch:
+    inputs:
+      rom_ref:
+        description: Repository branch, tag or commit containing the three ROM parts
+        type: string
+        default: main
+        required: true
 
 permissions:
   contents: read
@@ -38,21 +45,23 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download the build input
+      - name: Check out the ROM parts
         if: github.event_name == 'workflow_dispatch'
-        env:
-          VPW64DELUXE_ROM_URL: ${{ secrets.VPW64DELUXE_ROM_URL }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:VPW64DELUXE_ROM_URL)) {
-            Write-Output '::error title=Missing build input::Set the VPW64DELUXE_ROM_URL Actions secret to an authorized private HTTPS URL.'
-            exit 1
-          }
-          New-Item -ItemType Directory -Path rom -Force | Out-Null
-          curl.exe --fail --silent --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 240 --output rom/vpw64deluxe.z64 -- "$env:VPW64DELUXE_ROM_URL"
-          if ($LASTEXITCODE -ne 0) {
-            Write-Output "::error title=ROM download failed::curl exit $LASTEXITCODE. Check the private HTTPS source."
-            exit 1
-          }
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.rom_ref }}
+          path: work/rom-source
+          persist-credentials: false
+          lfs: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            **/vpw64deluxe.z64.part01
+            **/vpw64deluxe.z64.part02
+            **/vpw64deluxe.z64.part03
+
+      - name: Assemble and verify the ROM
+        if: github.event_name == 'workflow_dispatch'
+        run: python -B tools/windows/assemble-rom.py work/rom-source rom/vpw64deluxe.z64
 
       - name: Fetch pinned engines
         shell: bash
@@ -72,6 +81,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: dist/VPW64Deluxe-Windows-x64.zip
+          path: dist/Ultimate-VPW-Deluxe-Windows-x64.zip
           archive: false
           if-no-files-found: error
