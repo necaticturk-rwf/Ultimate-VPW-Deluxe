@@ -1,4 +1,28 @@
-# Building the Windows version on your PC
+# Windows x64 portable ZIP
+
+The **Windows x64 portable** workflow in GitHub Actions builds the port with Visual Studio 2022,
+clang-cl, CMake and Ninja on the GitHub runner.
+
+## Build on GitHub
+
+1. In the repository's **Settings → Secrets and variables → Actions**, set `VPW64DELUXE_ROM_URL`
+   to an authorized private HTTPS download URL for the Deluxe ROM. The URL must be valid for the
+   run and return the file directly. The build checks the SHA-1 in the [README](../README.md).
+2. Under **Actions → Windows x64 portable**, select **Run workflow**. A push that changes the
+   Windows build setup runs the recompiler toolchain check. A manual run also compiles the game and
+   checks the extracted ZIP for x64 binaries, app-local DLLs, and sampled ROM bytes.
+3. Download **VPW64Deluxe-Windows-x64.zip** from the successful run's **Artifacts** section.
+
+## Play on Windows
+
+Extract the ZIP on a Windows 10 or 11 x64 PC with a Direct3D 12-capable graphics card. Open the
+extracted folder and double-click **VPW64Deluxe.exe**. On the first launch, choose **Browse for ROM**,
+select your local Deluxe `.z64` file, and press **PLAY**. The ZIP carries the runtime DLLs and
+`portable.txt`, which keeps settings and saves in the extracted folder. The Actions package check
+covers the Windows executable and its dependencies. A graphics and gameplay check uses a Windows PC
+with a compatible graphics card.
+
+## Build from the local kit
 
 Why you: the Windows version needs Microsoft's own compiler and DirectX tools, and those only run on
 Windows. Everything is prepared on the Mac; the PC just compiles. Nothing from the ROM is in the kit.
@@ -7,7 +31,7 @@ You need: the file **VPW64DeluxeBuildKit.zip** from the Mac's Downloads folder (
 `tools/make_windows_kit.sh`), a PC on Windows 10 or 11 with about 10 GB free, and an internet connection
 for the first step.
 
-## 1. Install Microsoft's build tools (once per PC, about 15 minutes)
+### 1. Install Microsoft's build tools (once per PC, about 15 minutes)
 
 1. Press the **Windows key**, type `powershell`, right-click **Windows PowerShell** and choose
    **Run as administrator**. Click **Yes** on the blue question box.
@@ -23,7 +47,7 @@ for the first step.
    If it says `winget` is not recognized: open the Microsoft Store, search **App Installer**, install or
    update it, then try step 2 again.
 
-## 2. Put the kit on the PC
+### 2. Put the kit on the PC
 
 1. Copy **VPW64DeluxeBuildKit.zip** to the PC (a USB stick, or share it from the Mac).
 2. Make a folder **C:\vpw** (open **This PC**, double-click the **C:** drive, right-click an empty spot,
@@ -31,7 +55,7 @@ for the first step.
 3. Move the zip into **C:\vpw**, right-click it, **Extract All...**, and in the box change the location to
    `C:\vpw` and click **Extract**. You end up with **C:\vpw\VPW64DeluxeBuildKit**.
 
-## 3. Build it (one double-click, 10 to 25 minutes)
+### 3. Build it (one double-click, 10 to 25 minutes)
 
 1. Open **C:\vpw\VPW64DeluxeBuildKit** and double-click **build.bat**.
    If Windows shows "Windows protected your PC", click **More info**, then **Run anyway** (it is our
@@ -42,13 +66,13 @@ for the first step.
    If it ends with **PROBLEM** instead, read the line: it names a `.log` file in the same folder. Send
    that file back to the Mac and I'll fix it.
 
-## 4. Try it on the PC (optional, two minutes)
+### 4. Try it on the PC (optional, two minutes)
 
 Open **C:\vpw\VPW64DeluxeBuildKit\dist\VPW64Deluxe-Windows** and double-click **VPW64Deluxe.exe**.
 The launcher opens. Click **Browse for ROM**, pick your VPW64 Deluxe `.z64` file, then **PLAY**. You should
 reach the title screen within about 30 seconds. Press **Esc** for this port's menu, close it from there.
 
-## 5. Send the zip to the Mac
+### 5. Send the zip to the Mac
 
 Copy **VPW64Deluxe-Windows.zip** from the PC's Desktop into the Mac's **Downloads** folder (USB stick or
 share). Tell me when it is there; I scan it for game bytes and attach it to the release with the Mac and

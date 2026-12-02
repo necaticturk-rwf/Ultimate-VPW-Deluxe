@@ -2,6 +2,7 @@
 # Fetch the engines into vendor/ at the versions this port was tested with, then apply our
 # local changes to them (patches/). vendor/ is not committed: anything changed there must
 # live in patches/.
+# Pass --vendor-only to fetch and patch the engines without building the ROM tools.
 set -euo pipefail
 cd "$(dirname "$0")"
 N64RECOMP_COMMIT=ffb39cdad1da5de07eaaa48bd1db4a89a7986771            # N64Recomp/N64Recomp
@@ -20,17 +21,25 @@ fetch https://github.com/jessetbh/N64ModernRuntime.git N64ModernRuntime "$N64MOD
 fetch https://github.com/jessetbh/RecompFrontend.git RecompFrontend "$RECOMPFRONTEND_COMMIT"
 fetch https://github.com/jessetbh/rt64.git rt64 "$RT64_COMMIT"
 apply() {  # apply <dir> <patch>
-    if git -C "vendor/$1" apply --check "../../$2" 2>/dev/null; then
-        git -C "vendor/$1" apply "../../$2" && echo "applied $(basename "$2")"
+    if git -C "vendor/$1" apply --check "$PWD/$2" 2>/dev/null; then
+        git -C "vendor/$1" apply "$PWD/$2" && echo "applied $(basename "$2")"
     else
         echo "$(basename "$2") already applied (or does not fit: check vendor/$1)"
     fi
 }
 for p in patches/n64recomp-*.patch; do [ -f "$p" ] && apply N64Recomp "$p"; done
 for p in patches/rt64-*.patch; do [ -f "$p" ] && apply rt64 "$p"; done
-for p in patches/runtime-*.patch; do [ -f "$p" ] && apply N64ModernRuntime "$p"; done
+for p in patches/runtime-*.patch; do
+    case "$p" in
+        patches/runtime-lib-*) continue ;;
+    esac
+    [ -f "$p" ] && apply N64ModernRuntime "$p"
+done
 for p in patches/runtime-lib-*.patch; do [ -f "$p" ] && apply N64ModernRuntime/N64Recomp "$p"; done   # the runtime's own copy of the recompiler headers
 for p in patches/frontend-*.patch; do [ -f "$p" ] && apply RecompFrontend "$p"; done
+if [ "$#" -gt 0 ] && [ "$1" = --vendor-only ]; then
+    exit 0
+fi
 # The recompiler itself (run once per ROM; its output is never committed).
 if [ ! -x N64Recomp ]; then
     cmake -S vendor/N64Recomp -B vendor/N64Recomp/build -G Ninja -DCMAKE_BUILD_TYPE=Release >/dev/null

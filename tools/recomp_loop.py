@@ -41,8 +41,9 @@ def load_funcs():
     return out
 
 if __name__ == "__main__":
+    executable = "./N64Recomp.exe" if os.name == "nt" else "./N64Recomp"
     for it in range(1, 200):
-        r = subprocess.run(["./N64Recomp", "vpw2.toml"], capture_output=True, text=True)
+        r = subprocess.run([executable, "vpw2.toml"], capture_output=True, text=True)
         out = r.stdout + r.stderr
         if r.returncode == 0:
             print(f"iteration {it}: SUCCESS")
@@ -108,4 +109,3 @@ if __name__ == "__main__":
         print(f"iteration {it}: unrecognized failure")
         print(out[-3000:])
         sys.exit(1)
-    

@@ -101,7 +101,8 @@ if (WIN32)
     include(FetchContent)
     set(SDL2_VERSION "2.30.3")
     FetchContent_Declare(sdl2
-        URL https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-VC.zip)
+        URL https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VERSION}/SDL2-devel-${SDL2_VERSION}-VC.zip
+        URL_HASH SHA256=89999a6f3dc8f5e4fb03aaea6b4ad01747d9a81690f9f9a0674806e750483a38)
     FetchContent_MakeAvailable(sdl2)
 else()
     find_package(SDL2 REQUIRED)

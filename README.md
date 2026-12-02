@@ -20,13 +20,15 @@
 | **Linux** (64-bit, desktops from 2022 on) | [**VPW64Deluxe-Linux.tar.gz**](https://github.com/TanookiStudios/VPW64DeluxeRecomp/releases/latest/download/VPW64Deluxe-Linux.tar.gz) | |
 
 Every version and its notes are on the [Releases page](https://github.com/TanookiStudios/VPW64DeluxeRecomp/releases).
-A Windows version is coming in a later release (it has to be built on a Windows PC: this engine's Windows side needs Microsoft's own compiler and shader tools).
+The [Windows x64 build guide](docs/WINDOWS-BUILD.md) covers generating and downloading a portable ZIP
+from GitHub Actions.
 
 ## How to play
 
 1. Download the version for your computer and unzip it.
    - **Mac:** drag **VPW64 Deluxe** into Applications (or anywhere) and double-click it.
    - **Linux:** open the folder and double-click **VPW64Deluxe** (or run `./VPW64Deluxe`).
+   - **Windows x64:** open the extracted folder and double-click **VPW64Deluxe.exe**.
 2. The launcher asks for your game. Pick your own **Virtual Pro Wrestling 64 Deluxe** ROM
    (a `.z64` file). The launcher checks it and remembers it.
 3. Set any options you like (the **Game** button has the cheats), then press **Start Game**.
@@ -36,7 +38,7 @@ No game files come with this download. The ROM that works is:
 | | |
 |---|---|
 | Game | Virtual Pro Wrestling 64 Deluxe (fan edition of Virtual Pro Wrestling 2, Japan) |
-| Size | 63.7 MB (66,846,720 bytes), big-endian `.z64` |
+| Size | 63.7 MiB (66,759,124 bytes), big-endian `.z64` |
 | SHA-1 | `2ad9eb023a93f74c4f77e313a8bd583cec0c53d9` |
 
 ### Controls
