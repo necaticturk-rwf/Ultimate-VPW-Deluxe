@@ -38,26 +38,28 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Fetch pinned engines
-        shell: bash
-        run: ./setup.sh --vendor-only
-
-      - name: Build and check the native recompiler tools
-        run: ./tools/windows/build-ci.ps1 -ToolsOnly
-
       - name: Download the build input
         if: github.event_name == 'workflow_dispatch'
         env:
           VPW64DELUXE_ROM_URL: ${{ secrets.VPW64DELUXE_ROM_URL }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:VPW64DELUXE_ROM_URL)) {
-            throw 'Set the VPW64DELUXE_ROM_URL Actions secret to an authorized private HTTPS URL.'
+            Write-Output '::error title=Missing build input::Set the VPW64DELUXE_ROM_URL Actions secret to an authorized private HTTPS URL.'
+            exit 1
           }
           New-Item -ItemType Directory -Path rom -Force | Out-Null
           curl.exe --fail --silent --location --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 20 --max-time 240 --output rom/vpw64deluxe.z64 -- "$env:VPW64DELUXE_ROM_URL"
           if ($LASTEXITCODE -ne 0) {
-            throw "ROM download failed (curl exit $LASTEXITCODE). Check the private HTTPS source."
+            Write-Output "::error title=ROM download failed::curl exit $LASTEXITCODE. Check the private HTTPS source."
+            exit 1
           }
+
+      - name: Fetch pinned engines
+        shell: bash
+        run: ./setup.sh --vendor-only
+
+      - name: Build and check the native recompiler tools
+        run: ./tools/windows/build-ci.ps1 -ToolsOnly
 
       - name: Build, package, and verify the portable ZIP
         if: github.event_name == 'workflow_dispatch'
