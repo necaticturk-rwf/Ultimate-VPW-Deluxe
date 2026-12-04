@@ -68,7 +68,17 @@ jobs:
         run: |
           python -m pip install capstone==5.0.9
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./tools/windows/build-ci.ps1
+          New-Item -ItemType Directory -Path work -Force | Out-Null
+          $buildLog = Join-Path $PWD 'work/windows-build.log'
+          try {
+            ./tools/windows/build-ci.ps1 *>&1 | Tee-Object -FilePath $buildLog
+          } catch {
+            $recent = Get-Content -LiteralPath $buildLog -Tail 25
+            $message = @($_.Exception.Message) + $recent -join [Environment]::NewLine
+            $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows build or package check failed::$message"
+            exit 1
+          }
 
       - name: Upload the portable ZIP
         if: env.BUILD_PACKAGE == 'true'
