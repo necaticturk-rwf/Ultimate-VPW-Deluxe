@@ -74,22 +74,11 @@ function Select-RomFile([string]$Path) {
     [VpwSmokeInput]::Click($gameWindow, 0.92, 0.95)
     Wait-GameLog '\[rom\] opening file picker'
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $dialog = [VpwSmokeInput]::ActiveDialog($game.Id)
-        if ($dialog) { break }
+    while ($timer.Elapsed.TotalSeconds -lt 15 -and !$game.HasExited) {
+        if ([VpwSmokeInput]::SetDialogPath($game.Id, $Path)) { return }
         Start-Sleep -Milliseconds 250
-    } while ($timer.Elapsed.TotalSeconds -lt 12 -and !$game.HasExited)
-    if (!$dialog) { throw 'The Windows Open dialog did not appear.' }
-
-    [Windows.Forms.Clipboard]::SetText($Path)
-    try {
-        [Windows.Forms.SendKeys]::SendWait('%n')
-        [Windows.Forms.SendKeys]::SendWait('^a')
-        [Windows.Forms.SendKeys]::SendWait('^v')
-        [Windows.Forms.SendKeys]::SendWait('{ENTER}')
-    } finally {
-        [Windows.Forms.Clipboard]::Clear()
     }
+    throw 'The Windows Open dialog and its filename field did not appear.'
 }
 
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
@@ -156,6 +145,7 @@ using System.Text;
 using System.Threading;
 
 public static class VpwSmokeInput {
+    private delegate bool WindowVisitor(IntPtr window, IntPtr parameter);
     [StructLayout(LayoutKind.Sequential)] private struct Bounds { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key, uint mapType);
@@ -165,17 +155,64 @@ public static class VpwSmokeInput {
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Bounds rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowVisitor visitor, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr window, WindowVisitor visitor, IntPtr parameter);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, UIntPtr wParam, string value);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr window, uint message, UIntPtr wParam, IntPtr lParam);
 
-    public static bool ActiveDialog(int gameProcess) {
-        IntPtr window = GetForegroundWindow();
-        GetWindowThreadProcessId(window, out int process);
+    private static string ClassName(IntPtr window) {
         var name = new StringBuilder(32);
         GetClassName(window, name, name.Capacity);
-        return process == gameProcess && name.ToString() == "#32770";
+        return name.ToString();
+    }
+
+    public static bool SetDialogPath(int gameProcess, string path) {
+        IntPtr dialog = IntPtr.Zero;
+        EnumWindows((window, _) => {
+            GetWindowThreadProcessId(window, out int process);
+            if (process != gameProcess || !IsWindowVisible(window) || ClassName(window) != "#32770") {
+                return true;
+            }
+            dialog = window;
+            return false;
+        }, IntPtr.Zero);
+        if (dialog == IntPtr.Zero) {
+            return false;
+        }
+
+        IntPtr filename = IntPtr.Zero;
+        EnumChildWindows(dialog, (child, _) => {
+            if (!IsWindowVisible(child) || ClassName(child) != "Edit") {
+                return true;
+            }
+            if (filename == IntPtr.Zero) {
+                filename = child;
+            }
+            // The common dialog's filename combo or one of its parents has ID 1148.
+            for (IntPtr parent = child; parent != IntPtr.Zero && parent != dialog; parent = GetParent(parent)) {
+                if (GetDlgCtrlID(parent) == 1148) {
+                    filename = child;
+                    return false;
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+        if (filename == IntPtr.Zero) {
+            return false;
+        }
+        if (SendMessage(filename, 0x000C, UIntPtr.Zero, path) == IntPtr.Zero ||
+            !PostMessage(dialog, 0x0111, new UIntPtr(1), IntPtr.Zero)) {
+            throw new InvalidOperationException("Could not submit the filename to the Windows dialog.");
+        }
+        return true;
     }
 
     public static void HoldKey(byte key, int milliseconds) {
@@ -268,6 +305,7 @@ try {
         throw 'The ROM session did not complete its timed shutdown.'
     }
 } catch {
+    Write-CheckNotice 'Windows smoke failure' $_.Exception.Message
     if (!$game.HasExited) {
         try { Save-Screen 'failure' } catch { Write-Warning $_.Exception.Message }
     }
