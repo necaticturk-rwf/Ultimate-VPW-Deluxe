@@ -6,7 +6,9 @@ Re-applied after every regen (tools/regen.sh); idempotent; fails loudly if an an
    (called with jal) bail out of the WHOLE routine with a branch to `jr $t9` at 0x8000724C.
    N64Recomp turns jal into a C call, so that bail-out must unwind the C frames: setjmp at the
    routine's entry, longjmp at every copy of the exit."""
-import glob, re, sys
+import glob, re
+from pathlib import Path
+from roster_hooks import patch_roster
 edited = 0
 for fn in glob.glob('RecompiledFuncs/*.c'):
     s = open(fn, encoding='utf-8', errors='replace').read()
@@ -105,18 +107,5 @@ for caller, call_pc, helper, target in HAZARDS:
             open(fn, 'w', encoding='utf-8').write(s); fixed += 1
 print(f'mixed-exit hook fix applied in {fixed} file(s)' if fixed else 'mixed-exit hook fix already present')
 
-# Apply the PC wrestler library before the game unpacks its native SRAM roster.
-roster_entry = 'RECOMP_FUNC void func_800F7504(uint8_t* rdram, recomp_context* ctx) {\n'
-roster_hook = '    extern void vpw64dx_apply_custom_roster(uint8_t* rdram);\n    vpw64dx_apply_custom_roster(rdram);\n'
-for path in glob.glob('RecompiledFuncs/*.c'):
-    with open(path, encoding='utf-8') as file:
-        source = file.read()
-    if roster_entry not in source:
-        continue
-    if roster_hook not in source:
-        with open(path, 'w', encoding='utf-8') as file:
-            file.write(source.replace(roster_entry, roster_entry + roster_hook, 1))
-    print('custom roster hook ready')
-    break
-else:
-    sys.exit('Could not find the native wrestler bank loader func_800F7504')
+patch_roster(Path("RecompiledFuncs"))
+print("independent roster hooks ready")

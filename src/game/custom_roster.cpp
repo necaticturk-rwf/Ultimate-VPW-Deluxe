@@ -5,39 +5,109 @@
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <span>
 #include <string_view>
 #include <vector>
 
 #include "json/json.hpp"
+#include "librecomp/addresses.hpp"
 #include "librecomp/game.hpp"
+#include "roster_hooks.h"
 #include "ultramodern/ultramodern.hpp"
+
+extern "C" void func_80007238(uint8_t* rdram, recomp_context* ctx);
+extern "C" void func_800F40F0(uint8_t* rdram, recomp_context* ctx);
 
 namespace {
     constexpr std::string_view format = "vpw64deluxe-caw-1";
-    constexpr size_t max_wrestlers = 16;
+    constexpr size_t wrestlers_per_group = 8;
+    constexpr size_t max_groups = 2;
+    constexpr size_t max_wrestlers = max_groups * wrestlers_per_group;
     constexpr size_t appearance_size = 0xD7;
     constexpr size_t moves_size = 0xB8;
-    constexpr size_t first_edit_appearance = 98 * appearance_size;
-    constexpr size_t first_edit_moves = 0x5FBE;
-    constexpr size_t wrestler_bank_size = 0x6B42;
-    constexpr uint32_t wrestler_bank_pointer = 0x80108CC0;
-    constexpr uint32_t rdram_size = 8 * 1024 * 1024;
+    constexpr size_t attire_count = 4;
+    constexpr unsigned native_attire_size = 0x3E;
+    constexpr unsigned native_moves_size = 0xC0;
+    constexpr unsigned group_size = 0x38;
+    constexpr unsigned stock_groups = 17;
+    constexpr uint32_t id4_base = 0x0E01;
+    constexpr uint32_t id2_base = 0x83;
+    constexpr uint32_t stock_groups_address = 0x800A4510;
+    constexpr uint32_t custom_groups_address = stock_groups_address + stock_groups * group_size;
+    constexpr gpr selector_mode_address = S32(0x80179060);
     constexpr std::streamoff max_manifest_size = 8192;
-    static_assert(first_edit_moves + max_wrestlers * moves_size == wrestler_bank_size - 4);
+    static_assert(id2_base + max_wrestlers <= 0x100);
+    static_assert(7 + attire_count * 51 + 4 == appearance_size);
+    static_assert(12 + moves_size - 4 == native_moves_size);
 
     struct Wrestler {
         std::string id;
         std::string name;
         std::array<uint8_t, appearance_size> appearance;
         std::array<uint8_t, moves_size> moves;
+        gpr native_appearance = 0;
+        gpr native_moves = 0;
     };
 
-    // The launcher publishes this snapshot before start_game wakes the game thread.
-    // All following access is from the game's save loader.
+    // The launcher publishes the library before start_game wakes the game thread.
+    // Native addresses are initialized and used by the game thread.
     std::vector<Wrestler> active_wrestlers;
-    bool activated = false;
+    gpr guest_groups = 0;
+    unsigned guest_group_count = 0;
+    std::array<unsigned, 4> logged_actions{};
+
+    size_t custom_index(gpr id, uint32_t first_id) {
+        return static_cast<uint32_t>(id) - first_id;
+    }
+
+    const Wrestler* find_wrestler(gpr id, uint32_t first_id) {
+        const auto index = custom_index(id, first_id);
+        return guest_groups && index < active_wrestlers.size() ? &active_wrestlers[index] : nullptr;
+    }
+
+    gpr allocate_guest(uint8_t* rdram, size_t size) {
+        auto* storage = static_cast<uint8_t*>(recomp::alloc(rdram, size));
+        if (!storage) {
+            return 0;
+        }
+        std::fill_n(storage, size, 0);
+        return S32(0x80000000u + static_cast<uint32_t>(storage - rdram));
+    }
+
+    void write_guest(uint8_t* rdram, gpr destination, std::span<const uint8_t> bytes) {
+        for (size_t i = 0; i < bytes.size(); ++i) {
+            MEM_B(i, destination) = bytes[i];
+        }
+    }
+
+    void unpack_wrestler(uint8_t* rdram, recomp_context* ctx, Wrestler& wrestler, gpr packed) {
+        write_guest(rdram, packed, wrestler.appearance);
+        for (size_t variant = 0; variant < attire_count; ++variant) {
+            const size_t offset = 7 + variant * 51;
+            const gpr attire = wrestler.native_appearance + variant * native_attire_size;
+            const gpr packed_attire = packed + offset;
+            recomp_context decoder = *ctx;
+            decoder.r4 = attire;
+            decoder.r5 = packed_attire + 21;
+            decoder.r6 = 24;
+            func_80007238(rdram, &decoder);
+            decoder = *ctx;
+            decoder.r4 = attire + 0x19;
+            decoder.r5 = packed_attire + 39;
+            decoder.r6 = 14;
+            func_80007238(rdram, &decoder);
+            write_guest(rdram, attire + 0x29, std::span(wrestler.appearance).subspan(offset, 21));
+            MEM_B(0x28, attire) = wrestler.appearance[offset + 50];
+        }
+
+        recomp_context decoder = *ctx;
+        decoder.r4 = packed;
+        decoder.r5 = wrestler.native_moves;
+        func_800F40F0(rdram, &decoder);
+        write_guest(rdram, wrestler.native_moves + 0x0C, std::span(wrestler.moves).first(moves_size - 4));
+    }
 
     std::filesystem::path library_path() {
         return recomp::get_config_path() / "wrestlers";
@@ -180,7 +250,7 @@ namespace {
         }
         std::array<char, 17> hex{};
         std::to_chars(hex.data(), hex.data() + hex.size() - 1, hash, 16);
-        return u8"rosters/" + std::u8string(reinterpret_cast<const char8_t*>(hex.data()));
+        return u8"custom-rosters/" + std::u8string(reinterpret_cast<const char8_t*>(hex.data()));
     }
 }
 
@@ -221,7 +291,7 @@ bool custom_roster::install(const std::filesystem::path& manifest, std::string& 
         message = "The wrestler could not be saved in the custom roster folder.";
         return false;
     }
-    message = wrestler.name + " is ready in the custom roster. Choose Play Custom Roster to use the Edit groups.";
+    message = wrestler.name + " is ready. Choose Play Custom Roster and select CUSTOM 1 in Exhibition.";
     fprintf(stderr, "[roster] installed %s\n", wrestler.id.c_str());
     return true;
 }
@@ -236,7 +306,8 @@ bool custom_roster::prepare(std::string& message) {
         return false;
     }
     auto subfolder = save_subfolder(wrestlers);
-    const auto profile_path = recomp::get_config_path() / "saves" / subfolder;
+    const auto saves = recomp::get_config_path() / "saves";
+    const auto profile_path = saves / subfolder;
     std::error_code ec;
     std::filesystem::create_directories(profile_path, ec);
     if (ec) {
@@ -244,44 +315,179 @@ bool custom_roster::prepare(std::string& message) {
         message = "The separate custom roster save folder could not be created.";
         return false;
     }
+    constexpr auto filename = "tanooki.vpw64deluxe.bin";
+    const auto standard_save = saves / filename;
+    const auto profile_save = profile_path / filename;
+    if (!std::filesystem::exists(profile_save, ec) && !ec && std::filesystem::exists(standard_save, ec)) {
+        std::filesystem::copy_file(standard_save, profile_save, std::filesystem::copy_options::skip_existing, ec);
+    }
+    if (ec) {
+        log_rejected(profile_save, ec.message());
+        message = "The current Deluxe save could not be copied into the custom roster profile.";
+        return false;
+    }
     ultramodern::set_initial_save_subfolder(std::move(subfolder));
     active_wrestlers = std::move(wrestlers);
     return true;
 }
 
-// Called before the original game unpacks the verified SRAM wrestler bank.
-extern "C" void vpw64dx_apply_custom_roster(uint8_t* rdram) {
-    if (active_wrestlers.empty() || activated) {
+// Decode the additional slots next to the stock loader, using independent guest storage.
+void vpw64dx_init_roster(uint8_t* rdram, recomp_context* ctx) {
+    if (active_wrestlers.empty() || guest_groups) {
         return;
     }
-    const uint32_t guest_bank = MEM_W(0, static_cast<int32_t>(wrestler_bank_pointer));
-    const uint32_t bank = guest_bank - 0x80000000u;
-    if (bank > rdram_size - wrestler_bank_size) {
-        fprintf(stderr, "[roster] no valid guest wrestler bank available\n");
+    const auto count = active_wrestlers.size();
+    const auto groups = (count + wrestlers_per_group - 1) / wrestlers_per_group;
+    constexpr auto slot_size = attire_count * native_attire_size + native_moves_size;
+    // Round up the scratch space for native word accesses made by the decoder.
+    const gpr storage = allocate_guest(rdram, groups * group_size + count * slot_size + 0xE0);
+    if (!storage) {
+        fprintf(stderr, "[roster] guest memory allocation failed\n");
         return;
     }
-    std::array<uint8_t, wrestler_bank_size> data;
-    for (size_t i = 0; i < data.size(); ++i) {
-        data[i] = rdram[(bank + i) ^ 3];
-    }
-    if (!verified_record(data)) {
-        fprintf(stderr, "[roster] guest wrestler bank checksum did not match\n");
-        return;
-    }
+    const gpr slots = storage + groups * group_size;
+    const gpr packed = slots + count * slot_size;
 
-    for (size_t slot = 0; slot < active_wrestlers.size(); ++slot) {
-        const auto& wrestler = active_wrestlers[slot];
-        std::ranges::copy(wrestler.appearance, data.begin() + first_edit_appearance + slot * appearance_size);
-        std::ranges::copy(wrestler.moves, data.begin() + first_edit_moves + slot * moves_size);
-        fprintf(stderr, "[roster] %s loaded in Edit %zu, slot %zu\n", wrestler.id.c_str(), slot / 8 + 1, slot % 8 + 1);
+    for (size_t group = 0; group < groups; ++group) {
+        const gpr record = storage + group * group_size;
+        const size_t first = group * wrestlers_per_group;
+        const size_t members = std::min(wrestlers_per_group, count - first);
+        for (size_t position = 0; position < members; ++position) {
+            const size_t index = first + position;
+            auto& wrestler = active_wrestlers[index];
+            wrestler.native_appearance = slots + index * slot_size;
+            wrestler.native_moves = wrestler.native_appearance + attire_count * native_attire_size;
+            unpack_wrestler(rdram, ctx, wrestler, packed);
+            MEM_HU(position * 4, record) = id4_base + index;
+            MEM_HU(position * 4 + 2, record) = id2_base + index;
+            fprintf(stderr, "[roster] %s loaded in Custom %zu, slot %zu (ID %04X)\n",
+                wrestler.id.c_str(), group + 1, position + 1, id4_base + static_cast<unsigned>(index));
+        }
+        MEM_HU(0x20, record) = static_cast<uint16_t>(members);
+        const std::array<uint8_t, 9> label = {'C', 'U', 'S', 'T', 'O', 'M', ' ', uint8_t('1' + group), 0};
+        write_guest(rdram, record + 0x22, label);
     }
+    guest_group_count = static_cast<unsigned>(groups);
+    guest_groups = storage;
+}
 
-    const auto sum = checksum(std::span(data).first(data.size() - 4));
-    for (size_t i = 0; i < 4; ++i) {
-        data[data.size() - 4 + i] = static_cast<uint8_t>(sum >> (24 - i * 8));
+unsigned vpw64dx_roster_group_limit(uint8_t* rdram) {
+    if (!guest_group_count) {
+        return stock_groups;
     }
-    for (size_t i = 0; i < data.size(); ++i) {
-        rdram[(bank + i) ^ 3] = data[i];
+    // Edit and Controller Pak selectors have their own stock group rules.
+    return stock_groups + (MEM_W(0, selector_mode_address) == 0 ? guest_group_count : 0);
+}
+
+gpr vpw64dx_roster_group_address(gpr address) {
+    const uint32_t offset = static_cast<uint32_t>(address) - custom_groups_address;
+    return offset < guest_group_count * group_size ? guest_groups + offset : address;
+}
+
+int vpw64dx_roster_group_member(recomp_context* ctx, int short_id) {
+    const uint32_t group = static_cast<uint32_t>(ctx->r4) - stock_groups;
+    const auto position = static_cast<uint32_t>(ctx->r5);
+    if (group >= guest_group_count) {
+        return 0;
     }
-    activated = true;
+    const size_t index = group * wrestlers_per_group + position;
+    ctx->r2 = position < wrestlers_per_group && index < active_wrestlers.size()
+        ? (short_id ? id2_base : id4_base) + index : 0;
+    return 1;
+}
+
+int vpw64dx_roster_lookup(recomp_context* ctx, unsigned kind) {
+    const uint32_t first_id = kind == VPW_ROSTER_ID4 || kind == VPW_ROSTER_APPEARANCE_ID2 ||
+        kind == VPW_ROSTER_MOVES_ID2 ? id2_base : id4_base;
+    const auto* wrestler = find_wrestler(ctx->r4, first_id);
+    if (!wrestler) {
+        return 0;
+    }
+    const auto index = custom_index(ctx->r4, first_id);
+    const auto group = stock_groups + index / wrestlers_per_group;
+    switch (kind) {
+        case VPW_ROSTER_ID4: ctx->r2 = id4_base + index; break;
+        case VPW_ROSTER_ID2: ctx->r2 = id2_base + index; break;
+        case VPW_ROSTER_GROUP: ctx->r2 = group; break;
+        case VPW_ROSTER_POSITION: ctx->r2 = (group << 8) | (index % wrestlers_per_group); break;
+        case VPW_ROSTER_UNLOCK: ctx->r2 = 0; break;
+        case VPW_ROSTER_APPEARANCE_ID4:
+        case VPW_ROSTER_APPEARANCE_ID2:
+            ctx->r2 = wrestler->native_appearance + (ctx->r5 & (attire_count - 1)) * native_attire_size;
+            break;
+        case VPW_ROSTER_MOVES_ID4:
+        case VPW_ROSTER_MOVES_ID2:
+            ctx->r2 = wrestler->native_moves;
+            break;
+    }
+    return 1;
+}
+
+int vpw64dx_roster_copy(uint8_t* rdram, recomp_context* ctx, int copy_moves) {
+    if (!vpw64dx_roster_lookup(ctx, copy_moves ? VPW_ROSTER_MOVES_ID4 : VPW_ROSTER_APPEARANCE_ID4)) {
+        return 0;
+    }
+    const unsigned size = copy_moves ? native_moves_size : native_attire_size;
+    const gpr destination = copy_moves ? ctx->r5 : ctx->r6;
+    for (unsigned i = 0; i < size; ++i) {
+        MEM_B(i, destination) = MEM_B(i, ctx->r2);
+    }
+    return 1;
+}
+
+int vpw64dx_roster_match_setup(recomp_context* ctx) {
+    const auto* wrestler = find_wrestler(ctx->r7, id4_base);
+    if (!wrestler) {
+        return 0;
+    }
+    ctx->r18 = wrestler->native_moves;
+    ctx->r3 = wrestler->native_appearance + (ctx->r5 & (attire_count - 1)) * native_attire_size;
+    fprintf(stderr, "[roster] match setup %s (ID %04X, attire %u)\n", wrestler->id.c_str(),
+        static_cast<unsigned>(ctx->r7), static_cast<unsigned>(ctx->r5 & (attire_count - 1)) + 1);
+    return 1;
+}
+
+void vpw64dx_roster_match_enter(uint8_t* rdram, gpr player_ids) {
+    if (!guest_groups) {
+        return;
+    }
+    logged_actions.fill(0);
+    for (unsigned player = 0; player < logged_actions.size(); ++player) {
+        const auto id = MEM_HU(player * 2, player_ids);
+        if (const auto* wrestler = find_wrestler(id, id4_base)) {
+            fprintf(stderr, "[roster] match player %u: %s (ID %04X)\n", player + 1, wrestler->id.c_str(), unsigned(id));
+        }
+    }
+}
+
+void vpw64dx_roster_note_group(uint8_t* rdram) {
+    if (!guest_groups) {
+        return;
+    }
+    static int previous_group = -1;
+    const int group = MEM_HU(0, S32(0x800A4168u));
+    if (group == previous_group) {
+        return;
+    }
+    previous_group = group;
+    if (static_cast<unsigned>(group) >= stock_groups && static_cast<unsigned>(group) < stock_groups + guest_group_count) {
+        fprintf(stderr, "[roster] selector opened Custom %u\n", group - stock_groups + 1);
+    }
+}
+
+void vpw64dx_roster_note_action(uint8_t* rdram, gpr fighter, unsigned action) {
+    static const bool trace_input = std::getenv("WCW_INPUT_LOG") != nullptr;
+    constexpr uint32_t first_fighter = 0x8016C450;
+    constexpr uint32_t fighter_stride = 0x314;
+    const auto offset = static_cast<uint32_t>(fighter) - first_fighter;
+    const auto player = offset / fighter_stride;
+    if (!guest_groups || !trace_input || player >= logged_actions.size() || offset % fighter_stride ||
+        logged_actions[player] >= 24) {
+        return;
+    }
+    const auto id = MEM_HU(player * 2, S32(0x800B5CC0u));
+    if (const auto* wrestler = find_wrestler(id, id4_base)) {
+        ++logged_actions[player];
+        fprintf(stderr, "[roster] ring action player %u: %s (%04X)\n", player + 1, wrestler->id.c_str(), action);
+    }
 }

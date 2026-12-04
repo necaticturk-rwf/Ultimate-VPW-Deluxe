@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Archive,
     [Parameter(Mandatory)][string]$Rom,
     [Parameter(Mandatory)][string]$Evidence,
+    [string]$BaselineSave,
     [switch]$CustomRoster
 )
 
@@ -87,6 +88,16 @@ $Evidence = (New-Item -ItemType Directory -Path $Evidence -Force).FullName
 $temp = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('vpw-smoke-' + [guid]::NewGuid().ToString('N')))).FullName
 $package = Join-Path $temp 'Ultimate-VPW-Deluxe-Windows-x64'
 Expand-Archive -LiteralPath $Archive -DestinationPath $temp
+$standardSave = Join-Path $package 'saves/tanooki.vpw64deluxe.bin'
+$baselineSaveHash = $null
+if ($BaselineSave) {
+    $BaselineSave = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BaselineSave)
+    if ($CustomRoster) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $standardSave) -Force | Out-Null
+        Copy-Item -LiteralPath $BaselineSave -Destination $standardSave
+        $baselineSaveHash = (Get-FileHash -LiteralPath $BaselineSave -Algorithm SHA256).Hash
+    }
+}
 
 # Test the Windows GUI build on hosted runners with a software Vulkan driver. The
 # loader, driver, and settings are used only in this temporary extracted copy.
@@ -285,7 +296,7 @@ try {
     Wait-GameLog '\[rom\] stored ROM loaded into the runtime'
     Wait-GameLog '\[boot\] entering the game engine'
     if ($CustomRoster) {
-        Wait-GameLog '\[roster\] caw-iron-kite loaded in Edit 1, slot 1'
+        Wait-GameLog '\[roster\] caw-iron-kite loaded in Custom 1, slot 1 \(ID 0E01\)'
     }
     $storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
     if ((Get-FileHash -LiteralPath $storedRom -Algorithm SHA1).Hash -ne (Get-FileHash -LiteralPath $Rom -Algorithm SHA1).Hash) {
@@ -308,21 +319,28 @@ try {
     if ($CustomRoster) {
         Press-GameKey 0x20 12 # Confirm the opponent type.
         Press-GameKey 0x20 12 # Confirm the match setup.
-        Press-GameKey 0x41 3 # Previous roster group, Edit 2.
-        Press-GameKey 0x41 5 # Edit 1.
+        Press-GameKey 0x41 5 # Previous group from AJPW 1 wraps to Custom 1.
+        Wait-GameLog '\[roster\] selector opened Custom 1'
         Save-Screen '07-iron-kite-select'
     }
-    foreach ($press in 1..7) {
+    $confirmations = if ($CustomRoster) { 5 } else { 7 }
+    foreach ($press in 1..$confirmations) {
         Press-GameKey 0x20 3
         if ($press -eq 3 -and !$CustomRoster) { Save-Screen '07-wrestler-select' }
     }
     Press-GameKey 0x0D 4 # Start the configured match.
     Save-Screen '08-match-setup'
     Press-GameKey 0x20 12
+    if ($CustomRoster) {
+        Wait-GameLog '\[roster\] match setup caw-iron-kite \(ID 0E01, attire [1-4]\)'
+        Wait-GameLog '\[roster\] match player 1: caw-iron-kite \(ID 0E01\)'
+    }
     Save-Screen '09-ring'
     Press-GameKey 0x53 4 # Move player one once the match starts.
     if ($CustomRoster) {
-        Press-GameKey 0x20 25
+        Press-GameKey 0x20 8 # Grapple.
+        Press-GameKey 0xA0 6 # Attack.
+        Wait-GameLog '\[roster\] ring action player 1: caw-iron-kite'
         Save-Screen '10-iron-kite-match'
     } else {
         Save-Screen '10-ring'
@@ -337,11 +355,30 @@ try {
         throw 'The ROM session did not complete its timed shutdown.'
     }
     if ($CustomRoster) {
-        $standardSave = Join-Path $package 'saves/tanooki.vpw64deluxe.bin'
-        $rosterSave = Get-ChildItem -LiteralPath (Join-Path $package 'saves/rosters') -Filter 'tanooki.vpw64deluxe.bin' -Recurse -File
-        if ((Test-Path -LiteralPath $standardSave) -or !$rosterSave) {
+        $rosterSaves = @(Get-ChildItem -LiteralPath (Join-Path $package 'saves/custom-rosters') -Filter 'tanooki.vpw64deluxe.bin' -Recurse -File)
+        if ($rosterSaves.Count -ne 1) {
             throw 'The custom roster did not use a separate save profile.'
         }
+        if ($baselineSaveHash) {
+            if ((Get-FileHash -LiteralPath $standardSave -Algorithm SHA256).Hash -ne $baselineSaveHash) {
+                throw 'The custom roster changed the standard Deluxe save.'
+            }
+            $baselineBytes = [IO.File]::ReadAllBytes($BaselineSave)
+            $rosterBytes = [IO.File]::ReadAllBytes($rosterSaves[0].FullName)
+            # Compare the appearance and moves records for all 16 native Edit wrestlers.
+            foreach ($range in @(@{ Offset = 0x20 + 98 * 215; Size = 16 * 215 },
+                                  @{ Offset = 0x20 + 0x5FBE; Size = 16 * 184 })) {
+                $last = $range.Offset + $range.Size - 1
+                if ($rosterBytes.Length -le $last -or
+                    [Convert]::ToHexString([byte[]]$rosterBytes[$range.Offset..$last]) -ne
+                    [Convert]::ToHexString([byte[]]$baselineBytes[$range.Offset..$last])) {
+                    throw 'An existing Edit wrestler record changed in the custom roster save.'
+                }
+            }
+            Write-CheckNotice 'Native Edit slots' 'The standard save and the appearance and moves data of all 16 Edit wrestlers matched.'
+        }
+    } elseif ($BaselineSave) {
+        Copy-Item -LiteralPath $standardSave -Destination $BaselineSave
     }
 } catch {
     Write-CheckNotice 'Windows smoke failure' $_.Exception.Message
@@ -357,7 +394,7 @@ try {
     if (Test-Path -LiteralPath $debugLog) {
         Copy-Item -LiteralPath $debugLog -Destination $Evidence
         $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|Device Name:|unhandled exception|WCW_QUIT_AFTER|game threads stopped' |
-            Select-Object -Last 25 -ExpandProperty Line
+            Select-Object -Last 65 -ExpandProperty Line
         Write-CheckNotice 'Windows launch log' ($markers -join "`n")
     }
     Remove-Item -LiteralPath $temp -Recurse -Force

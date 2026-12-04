@@ -2,7 +2,8 @@ name: Windows x64 portable
 
 on:
   push:
-    branches: ['**']
+    # The private ROM repository calls this workflow for the roster branch.
+    branches: ['**', '!codex/expandable-roster']
     paths:
       - '.github/workflows/windows-x64.yml'
       - 'CMakeLists.txt'
@@ -82,14 +83,6 @@ jobs:
             exit 1
           }
 
-      - name: Upload the portable ZIP
-        if: ${{ !cancelled() && steps.package.outputs.zip_verified == 'true' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          path: dist/Ultimate-VPW-Deluxe-Windows-x64.zip
-          archive: false
-          if-no-files-found: error
-
       - name: Check ROM selection and gameplay in the extracted ZIP
         id: smoke
         if: steps.package.outputs.zip_verified == 'true'
@@ -97,8 +90,27 @@ jobs:
         run: |
           pwsh -NoProfile -STA -File tools/windows/smoke.ps1 `
             -Archive dist/Ultimate-VPW-Deluxe-Windows-x64.zip `
-            -Rom rom/vpw64deluxe.z64 -Evidence work/windows-smoke-evidence
+            -Rom rom/vpw64deluxe.z64 -Evidence work/windows-smoke-evidence/deluxe `
+            -BaselineSave work/windows-smoke-baseline.bin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Play a match with the independent roster
+        if: steps.smoke.conclusion == 'success'
+        timeout-minutes: 8
+        run: |
+          pwsh -NoProfile -STA -File tools/windows/smoke.ps1 `
+            -Archive dist/Ultimate-VPW-Deluxe-Windows-x64.zip `
+            -Rom rom/vpw64deluxe.z64 -Evidence work/windows-smoke-evidence/custom-roster `
+            -BaselineSave work/windows-smoke-baseline.bin -CustomRoster
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload the portable ZIP
+        if: steps.package.outputs.zip_verified == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: dist/Ultimate-VPW-Deluxe-Windows-x64.zip
+          archive: false
+          if-no-files-found: error
 
       - name: Upload Windows launch evidence
         if: ${{ !cancelled() && steps.smoke.conclusion != 'skipped' && steps.package.outputs.zip_verified == 'true' }}

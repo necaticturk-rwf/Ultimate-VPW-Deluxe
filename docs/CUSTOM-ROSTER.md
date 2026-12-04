@@ -1,25 +1,27 @@
 # Custom wrestlers
 
-The Windows roster preview includes **Iron Kite**, an original wrestler with four attire palettes
-and the native Create-a-Wrestler move preset. Its manifest contains settings and references to
-the game’s existing parts. The Deluxe ROM supplies the models, textures and animations.
+The portable Windows x64 roster preview includes **Iron Kite**, an original wrestler with four attire
+palettes and a native Create-a-Wrestler move preset. The manifest contains settings and references
+to parts supplied by the Deluxe ROM.
 
 1. Extract the Windows ZIP into a writable folder.
 2. Open `VPW64Deluxe.exe` and choose **Import Wrestler**. Select
    `examples/wrestlers/iron-kite/wrestler.json` inside the extracted folder.
 3. Choose **Play Custom Roster**. On the first launch, select your local Deluxe ROM when prompted.
-4. Open Exhibition and choose **EDIT 1** on the wrestler selection screen. Iron Kite occupies
-   its first slot.
+4. Open **Exhibition → Single Match**. At wrestler selection, move left once from the first group
+   to wrap to the new **CUSTOM 1** group. Choose Iron Kite in the first slot and select an attire.
 
 The launcher copies a manifest to `wrestlers/<id>/wrestler.json` under the application’s
 configuration folder. On a portable installation that folder is beside the EXE. The library is
-read at launch and holds up to 16 wrestlers across the game's two Edit groups. To take a wrestler
-out of the library, close the game and move that wrestler’s folder outside `wrestlers`. Adding
-or removing an ID creates a separate save profile for the resulting slot assignments.
+read at launch and holds up to 16 wrestlers in **CUSTOM 1** and **CUSTOM 2**. The second group
+appears once the first is full. To remove a wrestler, close the game and move its folder outside
+`wrestlers`. Adding or removing an ID selects a save profile for the resulting slot assignments.
 
 **Play** opens the standard Deluxe save. **Play Custom Roster** uses a profile under
-`saves/rosters/`. A profile with the same set of wrestler IDs is reused on later launches.
-Installation diagnostics and slot assignments appear in `debug.log` on Windows.
+`saves/custom-rosters/`. When creating a profile, the launcher copies the current standard save
+if it exists. This carries over existing Edit wrestlers and unlocks. Later sessions with the
+same set of wrestler IDs open that profile. Installation, selection and match diagnostics appear
+in `debug.log` beside the EXE.
 
 ## Manifest format
 
@@ -30,15 +32,15 @@ The 215-byte appearance record holds the four native Edit attires and in-game na
 four-byte checksums. Use records for original wrestlers created for the supported Deluxe
 version. The display name labels the import and the native name appears in the game.
 
-The runtime sorts the IDs to assign Edit slots. It validates the native SRAM roster bank,
-applies the imported records in the separate profile and updates the bank checksum before
-Deluxe unpacks it. The bank format and selector capacity were checked against this version of
-Deluxe. The VPW2 decompilation helped locate the native data and Ultimate No Mercy informed the
-folder and stable-ID design.
+The launcher sorts the manifest IDs. The runtime decodes the appearance and moves into separate
+memory and assigns ID4 values `0x0E01` through `0x0E10` and corresponding ID2 values `0x83`
+through `0x92`. The match selector adds these rows after the 17 Deluxe groups. Deluxe keeps
+its regular roster, all 16 Edit slots and the Controller Pak IDs. The VPW2 decompilation
+helped locate the native data and Ultimate No Mercy informed the folder and ID design.
 
 ## Scope of the preview
 
-The two Edit groups define the current in-game capacity. The preview supports the native
-Deluxe Create-a-Wrestler record format and the game's own fighter renderer. Separate custom
-models, external ROM adapters, a standalone portrait loader and larger roster pages are
-outside the preview’s supported formats.
+The first supported path is Exhibition Single Match with up to two custom groups. Manifests
+use Deluxe's native appearance and move records. The engine resolves their parts through the
+Deluxe ROM. External ROM import, custom models, portraits, and support for other game modes
+remain separate work.
