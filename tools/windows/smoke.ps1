@@ -306,7 +306,7 @@ if ($CustomRoster -and !$BaselineSave) {
 
 $readSamples = [Collections.Generic.HashSet[string]]::new()
 $sampleTimes = if ($CustomRoster) { (55..95 | ForEach-Object { $_ * 4000 }) -join ',' } else { $null }
-$quitAfter = if ($CustomRoster) { 390 } else { 245 }
+$quitAfter = if ($CustomRoster) { 365 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
@@ -416,14 +416,14 @@ try {
         Save-Screen '10-ring'
     }
     Wait-GameLog '\[wcw\]\[input\] ch0 buttons=(1000|8000)'
-    if ($CustomRoster -and !$game.CloseMainWindow()) {
-        throw 'The Windows game window could not be closed after the roster match.'
-    }
-    if (!$game.WaitForExit(120000) -or $game.ExitCode -ne 0) {
+    # A window close opens the game's Quit/Cancel dialog. The timed exit drives
+    # the same shutdown as confirming Quit, and allows the save writer to finish.
+    $exitWaitMilliseconds = if ($CustomRoster) { 175000 } else { 120000 }
+    if (!$game.WaitForExit($exitWaitMilliseconds) -or $game.ExitCode -ne 0) {
         throw 'The Windows game failed to exit cleanly.'
     }
     $log = Get-Content -LiteralPath $debugLog -Raw
-    if ((!$CustomRoster -and $log -notmatch ('WCW_QUIT_AFTER={0}: quitting' -f $quitAfter)) -or
+    if ($log -notmatch ('WCW_QUIT_AFTER={0}: quitting' -f $quitAfter) -or
         $log -notmatch '\[wcw\] shutdown: [1-9]\d* game threads stopped') {
         throw 'The ROM session did not shut down cleanly.'
     }
