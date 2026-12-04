@@ -13,11 +13,11 @@ on:
       - 'tools/release_scan.py'
       - 'tools/windows/**'
   workflow_dispatch:
+  workflow_call:
     inputs:
-      rom_ref:
-        description: Repository branch, tag or commit containing the three ROM parts
+      source_sha:
+        description: Commit of Ultimate-VPW-Deluxe to build
         type: string
-        default: main
         required: true
 
 permissions:
@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 60
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '4'
+      BUILD_PACKAGE: ${{ github.event_name == 'workflow_dispatch' || inputs.source_sha != '' }}
 
     steps:
       - name: Configure Git for engine patches
@@ -39,29 +40,21 @@ jobs:
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          repository: ${{ inputs.source_sha && 'necaticturk-rwf/Ultimate-VPW-Deluxe' || github.repository }}
+          ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
-      - name: Check out the ROM parts
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ inputs.rom_ref }}
-          path: work/rom-source
-          persist-credentials: false
-          lfs: true
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            **/vpw64deluxe.z64.part01
-            **/vpw64deluxe.z64.part02
-            **/vpw64deluxe.z64.part03
-
-      - name: Assemble and verify the ROM
-        if: github.event_name == 'workflow_dispatch'
-        run: python -B tools/windows/assemble-rom.py work/rom-source rom/vpw64deluxe.z64
+      - name: Download and verify the ROM release
+        if: env.BUILD_PACKAGE == 'true'
+        env:
+          VPW64DELUXE_ROM_REPOSITORY: ${{ inputs.source_sha && github.repository || vars.VPW64DELUXE_ROM_REPOSITORY }}
+          GH_TOKEN: ${{ inputs.source_sha && github.token || secrets.VPW64DELUXE_ROM_TOKEN }}
+          GH_PROMPT_DISABLED: '1'
+        run: python -B tools/windows/fetch-rom.py rom/vpw64deluxe.z64
 
       - name: Fetch pinned engines
         shell: bash
@@ -71,14 +64,14 @@ jobs:
         run: ./tools/windows/build-ci.ps1 -ToolsOnly
 
       - name: Build, package, and verify the portable ZIP
-        if: github.event_name == 'workflow_dispatch'
+        if: env.BUILD_PACKAGE == 'true'
         run: |
           python -m pip install capstone==5.0.9
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/windows/build-ci.ps1
 
       - name: Upload the portable ZIP
-        if: github.event_name == 'workflow_dispatch'
+        if: env.BUILD_PACKAGE == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/Ultimate-VPW-Deluxe-Windows-x64.zip

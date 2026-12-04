@@ -5,14 +5,24 @@ clang-cl, CMake and Ninja on the GitHub runner.
 
 ## Build on GitHub
 
-1. Under **Actions → Windows x64 portable**, select **Run workflow**. Set `rom_ref` to the
-   repository branch, tag, or commit containing `vpw64deluxe.z64.part01`,
-   `vpw64deluxe.z64.part02`, and `vpw64deluxe.z64.part03`. It defaults to `main`.
-2. The runner checks out the three parts, concatenates them in numerical order, and compares the
-   SHA-1 with the value in the [README](../README.md). It then builds the game, checks the extracted
-   ZIP for x64 binaries, runtime DLLs, and sampled ROM bytes, and attempts a timed launch.
-   A push that changes the Windows build setup runs the recompiler toolchain check.
-3. Download **Ultimate-VPW-Deluxe-Windows-x64.zip** from the successful run's **Artifacts** section.
+The runner downloads the single `.z64` asset from release `rom-v1` in the private ROM
+repository and checks its SHA-1 against the value in the [README](../README.md). It then builds
+the game, checks the extracted ZIP for x64 binaries, runtime DLLs, and sampled ROM bytes, and
+attempts a timed launch. Download **Ultimate-VPW-Deluxe-Windows-x64.zip** from the successful run's
+**Artifacts** section.
+
+- The caller workflow in the private ROM repository runs on `codex/windows-x64-build`. It uses the
+  private repository's GitHub Actions token with `permissions: contents: read` and calls
+  this workflow at a pinned source commit.
+- To start a build directly from **Ultimate-VPW-Deluxe**, open **Settings → Secrets and variables
+  → Actions** in the project repository. Set the `VPW64DELUXE_ROM_REPOSITORY` variable to the
+  private repository's `OWNER/REPO`. Create a fine-grained personal access token under GitHub
+  **Settings → Developer settings → Personal access tokens**, select the ROM repository's owner,
+  choose **Only select repositories** and select the ROM repository, then grant **Contents →
+  Read-only**. Store it as the `VPW64DELUXE_ROM_TOKEN` Actions secret in the project repository.
+  Select **Run workflow** under **Actions → Windows x64 portable** on the workflow's branch.
+
+A push that changes the Windows build setup runs the recompiler toolchain check.
 
 ## Play on Windows
 
