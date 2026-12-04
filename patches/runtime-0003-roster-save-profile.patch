@@ -1,0 +1,41 @@
+diff --git a/librecomp/src/pi.cpp b/librecomp/src/pi.cpp
+--- a/librecomp/src/pi.cpp
++++ b/librecomp/src/pi.cpp
+@@ -122,17 +122,25 @@
+ } save_context;
+ 
+ const std::u8string save_folder = u8"saves";
++static std::u8string initial_save_subfolder;
+ 
+ extern std::filesystem::path config_path;
+ 
+ std::filesystem::path ultramodern::get_save_file_path() {
+     return save_context.save_file_path;
++}
++
++void ultramodern::set_initial_save_subfolder(std::u8string subfolder) {
++    initial_save_subfolder = std::move(subfolder);
+ }
+ 
+ void set_save_file_path(const std::u8string& subfolder, const std::u8string& name) {
+     std::filesystem::path save_folder_path = config_path / save_folder;
+     if (!subfolder.empty()) {
+         save_folder_path = save_folder_path / subfolder;
++    }
++    if (!initial_save_subfolder.empty()) {
++        save_folder_path /= initial_save_subfolder;
+     }
+     save_context.save_file_path = save_folder_path / (name + u8".bin");
+ }
+diff --git a/ultramodern/include/ultramodern/ultramodern.hpp b/ultramodern/include/ultramodern/ultramodern.hpp
+--- a/ultramodern/include/ultramodern/ultramodern.hpp
++++ b/ultramodern/include/ultramodern/ultramodern.hpp
+@@ -39,6 +39,8 @@
+ void init_thread_cleanup();
+ 
+ // Saving
++// Set before starting the game to keep its saves below a separate relative folder.
++void set_initial_save_subfolder(std::u8string subfolder);
+ void change_save_file(const std::u8string& subfolder, const std::u8string& name);
+ std::filesystem::path get_save_file_path();
+ 

@@ -104,3 +104,19 @@ for caller, call_pc, helper, target in HAZARDS:
                 s = s.replace('#include "funcs.h"\n', '#include "funcs.h"\nextern int vpw64dx_took_jump;\n', 1)
             open(fn, 'w', encoding='utf-8').write(s); fixed += 1
 print(f'mixed-exit hook fix applied in {fixed} file(s)' if fixed else 'mixed-exit hook fix already present')
+
+# Apply the PC wrestler library before the game unpacks its native SRAM roster.
+roster_entry = 'RECOMP_FUNC void func_800F7504(uint8_t* rdram, recomp_context* ctx) {\n'
+roster_hook = '    extern void vpw64dx_apply_custom_roster(uint8_t* rdram);\n    vpw64dx_apply_custom_roster(rdram);\n'
+for path in glob.glob('RecompiledFuncs/*.c'):
+    with open(path, encoding='utf-8') as file:
+        source = file.read()
+    if roster_entry not in source:
+        continue
+    if roster_hook not in source:
+        with open(path, 'w', encoding='utf-8') as file:
+            file.write(source.replace(roster_entry, roster_entry + roster_hook, 1))
+    print('custom roster hook ready')
+    break
+else:
+    sys.exit('Could not find the native wrestler bank loader func_800F7504')

@@ -8,7 +8,8 @@ $PSNativeCommandUseErrorActionPreference = $true
 function Test-PortablePackage([string]$Package) {
     $required = @(
         'VPW64Deluxe.exe', 'SDL2.dll', 'dxcompiler.dll', 'dxil.dll', 'portable.txt',
-        'recompcontrollerdb.txt', 'assets/InterVariable.ttf', 'LICENSE', 'THIRD_PARTY_NOTICES.md'
+        'recompcontrollerdb.txt', 'assets/InterVariable.ttf', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+        'examples/wrestlers/iron-kite/wrestler.json'
     )
     foreach ($file in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $Package $file) -PathType Leaf)) {
@@ -105,7 +106,8 @@ try {
         "$dxc/dxcompiler.dll", "$dxc/dxil.dll", 'recompcontrollerdb.txt',
         'LICENSE', 'THIRD_PARTY_NOTICES.md' -Destination $package
     Copy-Item -LiteralPath "$sdl/COPYING.txt" -Destination (Join-Path $package 'SDL2-COPYING.txt')
-    Copy-Item -LiteralPath 'assets' -Destination $package -Recurse
+    Copy-Item -LiteralPath 'assets', 'examples' -Destination $package -Recurse
+    Copy-Item -LiteralPath 'docs/CUSTOM-ROSTER.md' -Destination $package
     Remove-Item -LiteralPath (Join-Path $package 'assets/icon') -Recurse
     New-Item -ItemType File -Path (Join-Path $package 'portable.txt') | Out-Null
 

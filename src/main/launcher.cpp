@@ -24,6 +24,7 @@
 
 #include "icon_bytes.h"
 #include "signature_bytes.h"
+#include "custom_roster.h"
 
 using namespace recompui;
 
@@ -104,7 +105,14 @@ namespace {
         }
     }
 
-    void start_game_from_launcher() {
+    void start_game_from_launcher(bool with_custom_roster = false) {
+        if (with_custom_roster) {
+            std::string message;
+            if (!custom_roster::prepare(message)) {
+                open_info_prompt("Could not start the custom roster", message, "OK", []() {}, ButtonStyle::Primary);
+                return;
+            }
+        }
         fprintf(stderr, "[boot] launcher requested game start\n");
         recomp::start_game(st.game_id, {});
         hide_all_contexts();
@@ -137,10 +145,10 @@ namespace {
         open_info_prompt("Could not load the ROM", message, "OK", []() {}, ButtonStyle::Primary);
     }
 
-    void browse_for_rom(bool start_after_selection) {
+    void browse_for_rom(bool start_after_selection, bool with_custom_roster = false) {
         NFD_ClearError();
         fprintf(stderr, "[rom] opening file picker\n");
-        file::open_file_dialog([start_after_selection](bool success, const std::filesystem::path& path) {
+        file::open_file_dialog([start_after_selection, with_custom_roster](bool success, const std::filesystem::path& path) {
             if (!success) {
                 if (NFD_GetError() != nullptr) {
                     fprintf(stderr, "[vpw64dx] file picker failed: %s\n", NFD_GetError());
@@ -170,8 +178,26 @@ namespace {
 
             refresh_rom_state();
             if (start_after_selection) {
-                start_game_from_launcher();
+                start_game_from_launcher(with_custom_roster);
             }
+        });
+    }
+
+    void import_wrestler() {
+        NFD_ClearError();
+        file::open_file_dialog([](bool success, const std::filesystem::path& path) {
+            if (!success) {
+                if (const char* error = NFD_GetError()) {
+                    fprintf(stderr, "[roster] file picker failed: %s\n", error);
+                    NFD_ClearError();
+                    open_info_prompt("Could not open the file picker", "Try Import Wrestler again.", "OK", []() {}, ButtonStyle::Primary);
+                }
+                return;
+            }
+            std::string message;
+            const bool installed = custom_roster::install(path, message);
+            open_info_prompt(installed ? "Wrestler imported" : "Could not import the wrestler",
+                message, "OK", []() {}, ButtonStyle::Primary);
         });
     }
 
@@ -314,8 +340,19 @@ void vpw64dx_build_launcher(LauncherMenu* menu, const std::u8string& game_id, co
     Element* footer = ctx.create_element<Element>(root, 0, "div", false);
     footer->set_display(Display::Flex); footer->set_flex_direction(FlexDirection::Row);
     footer->set_justify_content(JustifyContent::FlexEnd);
+    footer->set_gap(10.0f);
     footer->set_padding_top(14.0f);
     footer->set_border_top_width(1.0f); footer->set_border_top_color(panel_border);
+    Button* import_button = ctx.create_element<Button>(footer, "Import Wrestler", ButtonStyle::Secondary, ButtonSize::Large);
+    import_button->add_pressed_callback(import_wrestler);
+    Button* custom_play = ctx.create_element<Button>(footer, "Play Custom Roster", ButtonStyle::Secondary, ButtonSize::Large);
+    custom_play->add_pressed_callback([]() {
+        if (recomp::is_rom_valid(st.game_id)) {
+            start_game_from_launcher(true);
+        } else {
+            browse_for_rom(true, true);
+        }
+    });
     st.play = ctx.create_element<Button>(footer, "PLAY", ButtonStyle::Primary, ButtonSize::Large);
     st.play->set_width(220.0f);
     st.play->add_pressed_callback([]() {
@@ -327,7 +364,12 @@ void vpw64dx_build_launcher(LauncherMenu* menu, const std::u8string& game_id, co
     });
     st.play->set_nav(NavDirection::Up, st.nav_game);
     for (Button* b : { st.nav_game, st.nav_settings, st.nav_about }) b->set_nav(NavDirection::Down, st.play);
-    st.back_button->set_nav(NavDirection::Down, st.play); st.play->set_nav(NavDirection::Left, st.browse);
+    st.back_button->set_nav(NavDirection::Down, st.play);
+    st.play->set_nav(NavDirection::Left, custom_play);
+    custom_play->set_nav(NavDirection::Right, st.play);
+    custom_play->set_nav(NavDirection::Left, import_button);
+    import_button->set_nav(NavDirection::Right, custom_play);
+    import_button->set_nav(NavDirection::Left, st.browse);
     st.play->set_as_primary_focus(true);
     ctx.set_autofocus_element(st.play);
     refresh_rom_state();
