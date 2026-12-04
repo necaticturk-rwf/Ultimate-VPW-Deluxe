@@ -1,9 +1,9 @@
-// Entry point for Virtual Pro Wrestling 2: Recompiled.
-// Minimal launcher: sets up SDL + RT64 (via recompui) + the runtime callbacks, registers
-// the game, auto-loads the ROM (no UI launcher yet), and calls recomp::start.
+// Entry point for Virtual Pro Wrestling 64 Deluxe.
+// Set up SDL, RT64, the launcher, and the game runtime.
 // Adapted from Bomberman Hero: Recompiled's src/main/main.cpp.
 #include <cstdio>
 #include <csignal>
+#include <cstdlib>
 #ifndef _WIN32
 #include <execinfo.h>
 #include <sys/ucontext.h>
@@ -21,6 +21,7 @@
 #include <fstream>
 #include <thread>
 #include <set>
+#include <string>
 #include <chrono>
 
 #define SDL_MAIN_HANDLED
@@ -68,6 +69,15 @@
 #include <cstdlib>
 #pragma comment(lib, "dbghelp.lib")
 
+static void show_windows_crash_error() {
+    if (std::getenv("WCW_QUIT_AFTER") == nullptr) {
+        MessageBoxW(nullptr,
+            L"Virtual Pro Wrestling 64 Deluxe closed unexpectedly. "
+            L"Open debug.log next to VPW64Deluxe.exe for details.",
+            L"Virtual Pro Wrestling 64 Deluxe", MB_OK | MB_ICONERROR);
+    }
+}
+
 // DIAGNOSTIC: print one resolved stack frame (module!symbol+off or module+off).
 static void wcw_print_frame(HANDLE proc, int i, DWORD64 addr) {
     char symbuf[sizeof(SYMBOL_INFO) + 512];
@@ -110,6 +120,7 @@ static void wcw_terminate_handler() {
     for (USHORT i = 0; i < n; i++) wcw_print_frame(proc, i, (DWORD64)frames[i]);
     fprintf(stderr, "==== [wcw] end backtrace ====\n");
     fflush(stderr);
+    show_windows_crash_error();
     _exit(2);
 }
 
@@ -140,6 +151,7 @@ static LONG WINAPI wcw_unhandled_filter(EXCEPTION_POINTERS* ep) {
     }
     fprintf(stderr, "==== [wcw] end backtrace ====\n");
     fflush(stderr);
+    show_windows_crash_error();
     return EXCEPTION_EXECUTE_HANDLER;
 }
 #endif
@@ -190,10 +202,24 @@ extern "C" void recomp_entrypoint(uint8_t* rdram, recomp_context* ctx);
 
 static const recomp::Version version { 0, 1, 0, "" };   // keep in step with VERSION and the release tag
 
+static void show_game_error(const char* description) {
+    fprintf(stderr, "[boot] %s\n", description);
+    if (std::getenv("WCW_QUIT_AFTER") != nullptr) {
+        return;
+    }
+#ifdef _WIN32
+    const std::string message = std::string(description) + "\n\nSee debug.log next to VPW64Deluxe.exe for details.";
+    recompui::message_box(message.c_str());
+#else
+    recompui::message_box(description);
+#endif
+}
+
 template <typename... Ts>
 [[noreturn]] static void exit_error(const char* str, Ts... args) {
-    fprintf(stderr, str, args...);
-    assert(false);
+    char message[1024];
+    snprintf(message, sizeof(message), str, args...);
+    show_game_error(message);
     ultramodern::error_handling::quick_exit(__FILE__, __LINE__, __FUNCTION__);
 }
 
@@ -206,8 +232,8 @@ std::vector<recomp::GameEntry> supported_games;
 ultramodern::gfx_callbacks_t::gfx_data_t create_gfx() {
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) > 0) {
-        exit_error("Failed to initialize SDL2: %s\n", SDL_GetError());
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) < 0) {
+        exit_error("SDL could not initialize the window or controller support. %s", SDL_GetError());
     }
     fprintf(stdout, "SDL Video Driver: %s\n", SDL_GetCurrentVideoDriver());
     return {};
@@ -224,7 +250,7 @@ ultramodern::renderer::WindowHandle create_window(ultramodern::gfx_callbacks_t::
     window = SDL_CreateWindow("Virtual Pro Wrestling 64 Deluxe",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 960, flags);
     if (window == nullptr) {
-        exit_error("Failed to create window: %s\n", SDL_GetError());
+        exit_error("The game window could not open. %s", SDL_GetError());
     }
     SDL_SysWMinfo wmInfo;
     SDL_VERSION(&wmInfo.version);
@@ -709,52 +735,52 @@ RspUcodeFunc* get_rsp_microcode(const OSTask* task) {
 }
 
 #ifdef _WIN32
-// [wcw] C4: release builds link as /SUBSYSTEM:WINDOWS (no console window). When launched
-// without usable stdio (double-click), route stdout+stderr to a log file in the app folder
-// so bug reports have something to attach (the terminate/SEH backtraces land there too).
-// --show-console allocates a console instead. If the parent provided std handles (a dev
-// console, or cycle.ps1's `> bt.txt` redirection), stdio is left untouched.
-static void wcw_setup_logging(bool show_console) {
+// Normal Windows launches write both CRT streams to debug.log beside the EXE.
+// Developers can explicitly request console output.
+static bool wcw_setup_logging(bool show_console) {
     if (show_console) {
         if (AllocConsole()) {
             FILE* f = nullptr;
             freopen_s(&f, "CONOUT$", "w", stdout);
             freopen_s(&f, "CONOUT$", "w", stderr);
         }
-        return;
+        return true;
     }
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
-    if ((out != nullptr && out != INVALID_HANDLE_VALUE) || (err != nullptr && err != INVALID_HANDLE_VALUE)) {
-        return;
-    }
-    std::filesystem::path app_folder = recompui::file::get_app_folder_path();
-    std::error_code ec;
-    std::filesystem::create_directories(app_folder, ec);
-    std::filesystem::path log_path = app_folder / "VPW64Deluxe.log";
     // Open with read sharing (freopen would deny it) so the log can be copied/viewed while
     // the game is running; route both streams through dups of the same fd (shared offset).
-    HANDLE log_handle = CreateFileW(log_path.c_str(), GENERIC_WRITE,
+    HANDLE log_handle = CreateFileW(L"debug.log", GENERIC_WRITE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (log_handle == INVALID_HANDLE_VALUE) {
-        return;
+        return false;
     }
     int log_fd = _open_osfhandle(reinterpret_cast<intptr_t>(log_handle), _O_WRONLY);
     if (log_fd == -1) {
         CloseHandle(log_handle);
-        return;
+        return false;
     }
     // In a handle-less GUI launch the CRT streams have no fd (-2); freopen to NUL first to
     // materialize one, then dup the log fd over it.
     FILE* f = nullptr;
-    freopen_s(&f, "NUL", "w", stderr);
-    _dup2(log_fd, _fileno(stderr));
-    freopen_s(&f, "NUL", "w", stdout);
-    _dup2(log_fd, _fileno(stdout));
+    const bool stderr_ready = freopen_s(&f, "NUL", "w", stderr) == 0 && _dup2(log_fd, _fileno(stderr)) == 0;
+    const bool stdout_ready = freopen_s(&f, "NUL", "w", stdout) == 0 && _dup2(log_fd, _fileno(stdout)) == 0;
     _close(log_fd);
+    return stderr_ready && stdout_ready;
 }
 #endif
+
+static std::filesystem::path get_autoboot_rom() {
+#ifdef _WIN32
+    const auto* value = _wgetenv(L"WCW_AUTOBOOT");
+#else
+    const auto* value = std::getenv("WCW_AUTOBOOT");
+#endif
+    if (value == nullptr) {
+        return {};
+    }
+    const std::filesystem::path path{value};
+    return std::filesystem::absolute(path.empty() || path == "1" ? std::filesystem::path("vpw64deluxe.z64") : path);
+}
 
 // Bundled mods (assets/mods/*.nrm, built in the AkiMods repo) ship in every release zip and
 // AKI Launcher install, but librecomp only scans <config>/mods. Copy each one there when it's
@@ -989,9 +1015,32 @@ int main(int argc, char** argv) {
     }
     (void)show_console;
 
-    // Program identity. The program id names the config/save folder
-    // (%LOCALAPPDATA%\Vpw2Recompiled on Windows) — keep it matched to the exe name.
-    // Set before anything that resolves the app folder (logging below, config path later).
+    // Resolve developer ROM paths before switching to the portable folder on Windows.
+    const auto autoboot_rom = get_autoboot_rom();
+#ifdef _WIN32
+    // Assets and portable.txt are relative to the extracted EXE, including when a
+    // shortcut or another program starts the game from a different working directory.
+    char* base_path = SDL_GetBasePath();
+    std::error_code directory_error;
+    std::filesystem::path exe_folder;
+    if (base_path) {
+        exe_folder = std::filesystem::u8path(base_path);
+        SDL_free(base_path);
+        std::filesystem::current_path(exe_folder, directory_error);
+    }
+    if (exe_folder.empty() || directory_error) {
+        MessageBoxW(nullptr, L"The game folder could not be opened. Extract the entire ZIP into a folder you can access.",
+            L"Virtual Pro Wrestling 64 Deluxe", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (!wcw_setup_logging(show_console)) {
+        MessageBoxW(nullptr, L"Could not create debug.log next to VPW64Deluxe.exe. Extract the ZIP to a folder you can write to.",
+            L"Virtual Pro Wrestling 64 Deluxe", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+#endif
+
+    // The program id names the non-portable config folder on Windows and Linux.
     recompui::programconfig::set_program_name("Virtual Pro Wrestling 64 Deluxe");
     recompui::programconfig::set_program_id(u8"VPW64Deluxe");
     // [wcw hfr] 60fps frame interpolation: hooks in the camera multiply (hfr_hand_edits) give camera-independent object matrices.
@@ -999,9 +1048,6 @@ int main(int argc, char** argv) {
     frame_interpolation.smooth_rate = 60;
     recompui::programconfig::set_frame_interpolation(frame_interpolation);
 
-#ifdef _WIN32
-    wcw_setup_logging(show_console);
-#endif
     setvbuf(stdout, nullptr, _IONBF, 0);
     setvbuf(stderr, nullptr, _IONBF, 0);
     fprintf(stderr, "[wcw] main start\n");
@@ -1081,7 +1127,12 @@ int main(int argc, char** argv) {
     const bool nfd_ready = (NFD_Init() == NFD_OKAY);
     if (!nfd_ready) fprintf(stderr, "[vpw64dx] file picker unavailable: %s\n", NFD_GetError() ? NFD_GetError() : "unknown");
 
-    SDL_InitSubSystem(SDL_INIT_AUDIO);
+    SDL_version sdl_version{};
+    SDL_GetVersion(&sdl_version);
+    fprintf(stderr, "[boot] SDL runtime version: %u.%u.%u\n", sdl_version.major, sdl_version.minor, sdl_version.patch);
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+        fprintf(stderr, "[boot] SDL audio initialization failed: %s\n", SDL_GetError());
+    }
     reset_audio(32000);
 
     // Source controller mappings file (SDL_GameControllerDB), same as BMHero: lets SDL
@@ -1135,13 +1186,16 @@ int main(int argc, char** argv) {
     supported_games.push_back(game);
     recomp::register_game(supported_games[0]);
 
-    // Config/saves/stored-ROM location: %LOCALAPPDATA%\WCWRecompiled (or next to the exe
-    // if a portable.txt file exists in the working dir — handled by get_app_folder_path).
-    // librecomp doesn't create the folder itself, and select_rom's stored-ROM write plus
-    // the json config writes all assume it exists.
+    // The portable archive keeps the saved ROM and configuration beside the EXE.
+    // Otherwise Windows uses %LOCALAPPDATA%\VPW64Deluxe.
     std::filesystem::path app_folder = recompui::file::get_app_folder_path();
     std::error_code app_folder_ec;
     std::filesystem::create_directories(app_folder, app_folder_ec);
+    const auto config_folder = app_folder.u8string();
+    fprintf(stderr, "[boot] configuration and ROM folder: %s\n", reinterpret_cast<const char*>(config_folder.c_str()));
+    if (app_folder_ec) {
+        fprintf(stderr, "[boot] could not create the configuration folder: %s\n", app_folder_ec.message().c_str());
+    }
     recomp::register_config_path(app_folder);
     install_bundled_mods(app_folder);
     register_texture_packs(app_folder, dump_textures);
@@ -1226,20 +1280,15 @@ int main(int argc, char** argv) {
     recompui::config::create_mods_tab();
     recompui::config::finalize();
 
-    // ROM intake. Default: the recompui launcher menu — first run shows "Load ROM" (nfd
-    // file dialog, validated against the registered hash, then stored/remembered in the
-    // config path); later runs show "Start Game" (librecomp's check_all_stored_roms, run
-    // inside recomp::start, revalidates the stored copy). WCW_AUTOBOOT=<path|1> bypasses
-    // the launcher for dev iteration (tools/cycle.ps1, capture scripts): loads the given
-    // ROM path ("1" = wcw.z64 in the working dir) and boots immediately.
+    // LOAD ROM verifies and saves the ROM before starting the game. Later launches
+    // revalidate the saved copy. WCW_AUTOBOOT is available for developer captures.
     std::u8string game_id = u8"tanooki.vpw64deluxe";
-    const char* autoboot = getenv("WCW_AUTOBOOT");
-    if (autoboot != nullptr) {
-        std::filesystem::path autoboot_rom = (autoboot[0] != '\0' && strcmp(autoboot, "1") != 0)
-            ? std::filesystem::path(autoboot) : std::filesystem::path("vpw64deluxe.z64");
+    if (!autoboot_rom.empty()) {
         auto rom_err = recomp::select_rom(autoboot_rom, game_id);
         if (rom_err != recomp::RomValidationError::Good) {
-            exit_error("WCW_AUTOBOOT ROM validation failed (err=%d) for %ls.\n", (int)rom_err, autoboot_rom.c_str());
+            const auto path = autoboot_rom.u8string();
+            exit_error("Could not load the developer autoboot ROM (error %d). %s",
+                static_cast<int>(rom_err), reinterpret_cast<const char*>(path.c_str()));
         }
     }
     else {
@@ -1294,12 +1343,12 @@ int main(int argc, char** argv) {
     // update_rumble runs every VI to ramp/decay the host controller's rumble motor toward the
     // state last set via set_rumble (BMHero registers it the same way).
     ultramodern::events::callbacks_t events_callbacks{ .vi_callback = vpw64dx_vi_callback, .gfx_init_callback = nullptr };
-    ultramodern::error_handling::callbacks_t error_callbacks{ .message_box = recompui::message_box };
+    ultramodern::error_handling::callbacks_t error_callbacks{ .message_box = show_game_error };
     ultramodern::threads::callbacks_t threads_callbacks{ .get_game_thread_name = [](const OSThread*) -> std::string { return "game"; } };
 
     // Dev auto-boot only: kick off the game once the runtime is up. In the normal flow the
     // launcher's Start Game option calls recomp::start_game from its click handler.
-    if (autoboot != nullptr) {
+    if (!autoboot_rom.empty()) {
         std::thread starter([game_id]() {
             std::this_thread::sleep_for(std::chrono::milliseconds(250));
             std::u8string gid = game_id;

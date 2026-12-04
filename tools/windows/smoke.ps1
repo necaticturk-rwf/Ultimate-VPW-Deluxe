@@ -1,0 +1,256 @@
+#Requires -Version 7.4
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Archive,
+    [Parameter(Mandatory)][string]$Rom,
+    [Parameter(Mandatory)][string]$Evidence
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+
+function Write-CheckNotice([string]$Title, [string]$Text) {
+    $encoded = $Text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+    Write-Output ('::notice title={0}::{1}' -f $Title, $encoded)
+}
+
+function Wait-GameLog([string]$Pattern, [int]$Seconds = 25) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt $Seconds -and !$game.HasExited) {
+        if ((Test-Path -LiteralPath $debugLog) -and (Select-String -LiteralPath $debugLog -Pattern $Pattern -Quiet)) {
+            return
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    throw "The game did not reach '$Pattern'."
+}
+
+function Save-Screen([string]$Name) {
+    if ($game.HasExited) { throw "The game exited before $Name." }
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $shot = [Drawing.Bitmap]::new($screen.Width, $screen.Height)
+    $graphics = [Drawing.Graphics]::FromImage($shot)
+    try {
+        $graphics.CopyFromScreen($screen.Location, [Drawing.Point]::Empty, $screen.Size)
+        $shot.Save((Join-Path $Evidence "$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+
+        # A low-resolution image in the check is useful when the evidence ZIP cannot be downloaded.
+        $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
+        $parameters = [Drawing.Imaging.EncoderParameters]::new(1)
+        $parameters.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, 25L)
+        try {
+            foreach ($width in 224, 160, 112) {
+                $thumb = $shot.GetThumbnailImage($width, [int]($width * $screen.Height / $screen.Width), $null, [IntPtr]::Zero)
+                $memory = [IO.MemoryStream]::new()
+                try {
+                    $thumb.Save($memory, $jpeg, $parameters)
+                    if ($memory.Length -lt 2900) {
+                        Write-CheckNotice "VPW64Deluxe $Name" ([Convert]::ToBase64String($memory.ToArray()))
+                        break
+                    }
+                } finally {
+                    $memory.Dispose()
+                    $thumb.Dispose()
+                }
+            }
+        } finally {
+            $parameters.Dispose()
+        }
+    } finally {
+        $graphics.Dispose()
+        $shot.Dispose()
+    }
+}
+
+function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3) {
+    if ($game.HasExited) { throw 'The game closed while waiting for input.' }
+    if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the game window.' }
+    [VpwSmokeInput]::HoldKey($Key, 650)
+    Start-Sleep -Seconds $SettlingSeconds
+}
+
+function Select-RomFile([string]$Path) {
+    Press-GameKey 0x0D 0 # Return on the launcher's primary action.
+    Wait-GameLog '\[rom\] opening file picker'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $dialog = [VpwSmokeInput]::ActiveDialog($game.Id)
+        if ($dialog) { break }
+        Start-Sleep -Milliseconds 250
+    } while ($timer.Elapsed.TotalSeconds -lt 12 -and !$game.HasExited)
+    if (!$dialog) { throw 'The Windows Open dialog did not appear.' }
+
+    [Windows.Forms.Clipboard]::SetText($Path)
+    try {
+        [Windows.Forms.SendKeys]::SendWait('%n')
+        [Windows.Forms.SendKeys]::SendWait('^a')
+        [Windows.Forms.SendKeys]::SendWait('^v')
+        [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    } finally {
+        [Windows.Forms.Clipboard]::Clear()
+    }
+}
+
+$Archive = (Resolve-Path -LiteralPath $Archive).Path
+$Rom = (Resolve-Path -LiteralPath $Rom).Path
+$Evidence = (New-Item -ItemType Directory -Path $Evidence -Force).FullName
+$temp = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('vpw-smoke-' + [guid]::NewGuid().ToString('N')))).FullName
+$package = Join-Path $temp 'Ultimate-VPW-Deluxe-Windows-x64'
+Expand-Archive -LiteralPath $Archive -DestinationPath $temp
+
+# Test the Windows GUI build on hosted runners with a software Vulkan driver. The
+# loader, driver, and settings are used only in this temporary extracted copy.
+$mesaVersion = '26.3.1'
+$asset = "mesa3d-$mesaVersion-release-msvc.7z"
+$download = Join-Path $temp $asset
+curl.exe --fail --location --retry 3 --silent --show-error --output $download "https://github.com/pal1000/mesa-dist-win/releases/download/$mesaVersion/$asset"
+if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash -ne '64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1') {
+    throw 'The downloaded Mesa archive did not match its SHA-256.'
+}
+& "$env:ProgramFiles/7-Zip/7z.exe" x "-o$temp" $download 'x64/lvp_icd.x86_64.json' 'x64/vulkan_lvp.dll' -y
+$loader = Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'Google/Chrome/Application') -Filter vulkan-1.dll -Recurse -File |
+    Select-Object -First 1
+if (!$loader) { throw 'The Windows runner has no Vulkan loader.' }
+Copy-Item -LiteralPath $loader.FullName -Destination $package
+$driver = Join-Path $temp 'x64/lvp_icd.x86_64.json'
+
+@{
+    api_option = 'Vulkan'
+    ar_option = 'Original'
+    crt_beam_option = 'Off'
+    crt_colors_option = 'USA'
+    crt_filter_option = 'Off'
+    crt_signal_option = 'Composite'
+    developer_mode = $false
+    ds_option = 0
+    graphics_preset = 'Custom'
+    hdr_custom_nits = 200
+    hdr_option = 'Off'
+    hdr_picture = 'Auto'
+    hpfb_option = 'Off'
+    hr_option = 'Original'
+    msaa_option = 'None'
+    res_option = 'Original'
+    rr_manual_value = 60
+    rr_option = 'Original'
+    rt_option = 'Off'
+    rt_quality_option = 'Balanced'
+    ss_option = 0
+    texture_edges_option = 'Original'
+    wm_option = 'Windowed'
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $package 'graphics.json')
+
+$romFolder = (New-Item -ItemType Directory -Path (Join-Path $temp 'Dövüş Dosyaları')).FullName
+$validRom = Join-Path $romFolder 'VPW 64 Deluxe.z64'
+$invalidRom = Join-Path $romFolder 'Invalid.z64'
+Copy-Item -LiteralPath $Rom -Destination $validRom
+Set-Content -LiteralPath $invalidRom -Value 'Invalid ROM test'
+$debugLog = Join-Path $package 'debug.log'
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class VpwSmokeInput {
+    [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+
+    public static bool ActiveDialog(int gameProcess) {
+        IntPtr window = GetForegroundWindow();
+        GetWindowThreadProcessId(window, out int process);
+        var name = new StringBuilder(32);
+        GetClassName(window, name, name.Capacity);
+        return process == gameProcess && name.ToString() == "#32770";
+    }
+
+    public static void HoldKey(byte key, int milliseconds) {
+        keybd_event(key, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(milliseconds);
+        keybd_event(key, 0, 2, UIntPtr.Zero);
+    }
+}
+'@
+
+$shell = New-Object -ComObject WScript.Shell
+$game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment @{
+    VK_DRIVER_FILES = $driver
+    VK_ICD_FILENAMES = $driver
+    WCW_AUTOBOOT = $null
+    WCW_INPUT_LOG = '1'
+    WCW_QUIT_AFTER = '175'
+    VPW_MUTE = '1'
+}
+
+try {
+    Wait-GameLog '\[wcw\] create_render_context done' 35
+    Start-Sleep -Seconds 4
+    Save-Screen '01-launcher'
+    Select-RomFile $invalidRom
+    Wait-GameLog '\[rom\] selection failed \(2\)'
+    Start-Sleep -Seconds 2
+    Save-Screen '02-invalid-rom'
+    Press-GameKey 0x0D 2 # Close the in-game error prompt.
+
+    Select-RomFile $validRom
+    Wait-GameLog '\[rom\] verified ROM saved'
+    Wait-GameLog '\[rom\] stored ROM loaded into the runtime'
+    Wait-GameLog '\[boot\] entering the game engine'
+    $storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
+    if ((Get-FileHash -LiteralPath $storedRom -Algorithm SHA1).Hash -ne (Get-FileHash -LiteralPath $Rom -Algorithm SHA1).Hash) {
+        throw 'The ROM saved next to the executable does not match the selected ROM.'
+    }
+    Write-CheckNotice 'Windows ROM selection' 'The native picker rejected an invalid file, loaded the Unicode path, and saved the verified ROM beside the EXE.'
+
+    Start-Sleep -Seconds 41
+    Save-Screen '03-title'
+    Start-Sleep -Seconds 6
+    Save-Screen '04-title'
+    Press-GameKey 0x0D 5 # Start.
+    Save-Screen '05-main-menu'
+
+    Press-GameKey 0x20 4 # A, Exhibition.
+    Save-Screen '06-exhibition'
+    Press-GameKey 0x20 4 # Single Match.
+    Press-GameKey 0x20 4 # Default venue.
+    Press-GameKey 0x4B 1 # N64 D-pad Down, select the CPU opponent.
+    foreach ($press in 1..7) {
+        Press-GameKey 0x20 3
+        if ($press -eq 3) { Save-Screen '07-wrestler-select' }
+    }
+    Press-GameKey 0x0D 4 # Start the configured match.
+    Save-Screen '08-match-setup'
+    Press-GameKey 0x20 7
+    Save-Screen '09-ring'
+    Press-GameKey 0x53 4 # Move player one once the match starts.
+    Save-Screen '10-ring'
+    Wait-GameLog '\[wcw\]\[input\] ch0 buttons=(1000|8000)'
+    if (!$game.WaitForExit(55000) -or $game.ExitCode -ne 0) {
+        throw 'The Windows game failed to exit cleanly.'
+    }
+    $log = Get-Content -LiteralPath $debugLog -Raw
+    if ($log -notmatch 'WCW_QUIT_AFTER=175: quitting' -or
+        $log -notmatch '\[wcw\] shutdown: [1-9]\d* game threads stopped') {
+        throw 'The ROM session did not complete its timed shutdown.'
+    }
+} catch {
+    if (!$game.HasExited) { Save-Screen 'failure' }
+    throw
+} finally {
+    if (!$game.HasExited) {
+        Stop-Process -InputObject $game -ErrorAction SilentlyContinue
+        $game.WaitForExit()
+    }
+    if (Test-Path -LiteralPath $debugLog) {
+        Copy-Item -LiteralPath $debugLog -Destination $Evidence
+        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|Device Name:|unhandled exception|WCW_QUIT_AFTER|game threads stopped' |
+            Select-Object -Last 25 -ExpandProperty Line
+        Write-CheckNotice 'Windows launch log' ($markers -join "`n")
+    }
+    Remove-Item -LiteralPath $temp -Recurse -Force
+}

@@ -2,6 +2,7 @@
 // the port's own icon, title and platform line, Game / Settings / About buttons at the top right,
 // a ROM panel and a player panel, PLAY at the bottom right, and an About page with Maddie's
 // letter, her signature and a Leave a Tip button. Built from the frontend's element classes.
+#include <cstdio>
 #include <string>
 #include <vector>
 #include <filesystem>
@@ -98,34 +99,78 @@ namespace {
         } else {
             st.rom_status->set_text("No ROM yet");
             st.rom_status->set_color(warn);
-            st.rom_file->set_text("Press Browse and pick your own Virtual Pro Wrestling 64 Deluxe .z64 file.");
+            st.rom_file->set_text("Select your Virtual Pro Wrestling 64 Deluxe .z64 file to start playing.");
             st.play->set_text("LOAD ROM");
         }
     }
 
-    void browse_for_rom() {
-        file::open_file_dialog([](bool success, const std::filesystem::path& path) {
+    void start_game_from_launcher() {
+        fprintf(stderr, "[boot] launcher requested game start\n");
+        recomp::start_game(st.game_id, {});
+        hide_all_contexts();
+    }
+
+    void show_rom_error(recomp::RomValidationError error) {
+        using Error = recomp::RomValidationError;
+        const char* message;
+        switch (error) {
+            case Error::FailedToOpen:
+                message = "The selected file could not be read. Check that it is available and that you have permission to open it.";
+                break;
+            case Error::FailedToSave:
+                message = "The ROM passed verification but could not be saved. Check the game folder permissions and available disk space.";
+                break;
+            case Error::NotARom:
+                message = "Choose an extracted Virtual Pro Wrestling 64 Deluxe cartridge image (.z64).";
+                break;
+            case Error::IncorrectVersion:
+            case Error::IncorrectRom:
+            case Error::NotYet:
+                message = "Choose Virtual Pro Wrestling 64 Deluxe (Japan) v1.0, a 63.7 MB .z64 file. "
+                    "The expected SHA-1 is 2ad9eb023a93f74c4f77e313a8bd583cec0c53d9.";
+                break;
+            default:
+                message = "An unexpected error occurred while loading the ROM.";
+                break;
+        }
+        fprintf(stderr, "[rom] selection failed (%d): %s\n", static_cast<int>(error), message);
+        open_info_prompt("Could not load the ROM", message, "OK", []() {}, ButtonStyle::Primary);
+    }
+
+    void browse_for_rom(bool start_after_selection) {
+        NFD_ClearError();
+        fprintf(stderr, "[rom] opening file picker\n");
+        file::open_file_dialog([start_after_selection](bool success, const std::filesystem::path& path) {
             if (!success) {
-                // Cancel sets no error; a picker that could not open does (on Linux: no desktop portal).
                 if (NFD_GetError() != nullptr) {
                     fprintf(stderr, "[vpw64dx] file picker failed: %s\n", NFD_GetError());
                     NFD_ClearError();
                     open_info_prompt("The file picker could not open",
-                        "On Linux the file picker needs your desktop's portal service. Install xdg-desktop-portal-gtk "
-                        "(or xdg-desktop-portal-kde on KDE) with your package manager, log out and back in, then press "
-                        "Browse for ROM again.",
+#ifdef __linux__
+                        "Check that your desktop's file picker portal is running, then try Load ROM again.",
+#elif defined(_WIN32)
+                        "Try Load ROM again. If the file picker still fails, see debug.log next to the game executable.",
+#else
+                        "Close other file dialogs and try Load ROM again.",
+#endif
                         "OK", []() {}, ButtonStyle::Primary);
+                } else {
+                    fprintf(stderr, "[rom] file selection canceled\n");
                 }
                 return;
             }
-            auto err = recomp::select_rom(path, st.game_id);
-            if (err == recomp::RomValidationError::Good) {
-                refresh_rom_state();
-            } else {
-                open_info_prompt("That file is not the right ROM",
-                    "The launcher only accepts the Virtual Pro Wrestling 64 Deluxe cartridge image (a 63.7 MB .z64 file, "
-                    "SHA-1 2ad9eb023a93f74c4f77e313a8bd583cec0c53d9). Other versions and other games will not work.",
-                    "OK", []() {}, ButtonStyle::Primary);
+
+            const auto selected_path = path.u8string();
+            fprintf(stderr, "[rom] selected: %s\n", reinterpret_cast<const char*>(selected_path.c_str()));
+            const auto result = recomp::select_rom(path, st.game_id);
+            if (result != recomp::RomValidationError::Good) {
+                show_rom_error(result);
+                return;
+            }
+
+            refresh_rom_state();
+            if (start_after_selection) {
+                start_game_from_launcher();
             }
         });
     }
@@ -231,7 +276,7 @@ void vpw64dx_build_launcher(LauncherMenu* menu, const std::u8string& game_id, co
         fact("Save", "Cartridge SRAM, kept in your settings folder");
         st.browse = ctx.create_element<Button>(rom, "Browse for ROM", ButtonStyle::Secondary, ButtonSize::Medium);
         st.browse->set_margin_top(12.0f);
-        st.browse->add_pressed_callback([]() { browse_for_rom(); });
+        st.browse->add_pressed_callback([]() { browse_for_rom(false); });
 
         Element* player = panel(ctx, st.home);
         player->set_flex(1.0f, 1.0f, 0.0f);
@@ -274,8 +319,11 @@ void vpw64dx_build_launcher(LauncherMenu* menu, const std::u8string& game_id, co
     st.play = ctx.create_element<Button>(footer, "PLAY", ButtonStyle::Primary, ButtonSize::Large);
     st.play->set_width(220.0f);
     st.play->add_pressed_callback([]() {
-        if (recomp::is_rom_valid(st.game_id)) recomp::start_game(st.game_id, {});
-        else browse_for_rom();
+        if (recomp::is_rom_valid(st.game_id)) {
+            start_game_from_launcher();
+        } else {
+            browse_for_rom(true);
+        }
     });
     st.play->set_nav(NavDirection::Up, st.nav_game);
     for (Button* b : { st.nav_game, st.nav_settings, st.nav_about }) b->set_nav(NavDirection::Down, st.play);

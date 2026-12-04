@@ -40,34 +40,6 @@ function Test-PortablePackage([string]$Package) {
     Write-Host "Verified $($binaries.Count) Windows AMD64 binaries and their DLL imports in the extracted ZIP."
 }
 
-function Test-PortableStartup([string]$Package, [string]$Rom) {
-    $stdout = Join-Path $Package 'startup-stdout.log'
-    $stderr = Join-Path $Package 'startup-stderr.log'
-    $process = Start-Process -FilePath (Join-Path $Package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $Package -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Environment @{
-        WCW_AUTOBOOT = $Rom
-        WCW_QUIT_AFTER = '45'
-        VPW_MUTE = '1'
-    }
-    $finished = $process.WaitForExit(75000)
-    if (!$finished) {
-        Stop-Process -InputObject $process -ErrorAction SilentlyContinue
-        $process.WaitForExit()
-    }
-    $log = Get-Content -LiteralPath $stdout, $stderr -Raw
-    if (($log -match '\[wcw\] main start') -and
-        ($log -match 'Unable to (initialize graphics API|find compatible graphics device)\.')) {
-        Write-Output '::warning title=Windows rendering test limited::The extracted EXE started, but the runner lacks a compatible graphics device or graphics API.'
-        return
-    }
-    if (!$finished -or $process.ExitCode -ne 0 -or
-        !($log -match '\[wcw\]\[viswap#') -or
-        !($log -match 'WCW_QUIT_AFTER=45: quitting')) {
-        Get-Content -LiteralPath $stdout, $stderr -Tail 25 | Write-Host
-        throw 'Windows startup did not complete the boot and timed exit check.'
-    }
-    Write-Host 'The extracted Windows EXE booted the ROM, presented frames and exited successfully.'
-}
-
 $checkout = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vsArgs = @('-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
@@ -150,7 +122,6 @@ try {
     if ($env:GITHUB_OUTPUT) {
         'zip_verified=true' >> $env:GITHUB_OUTPUT
     }
-    Test-PortableStartup $extractedPackage $rom
 } finally {
     Pop-Location
     subst.exe V: /D

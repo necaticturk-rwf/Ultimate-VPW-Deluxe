@@ -7,9 +7,10 @@ clang-cl, CMake and Ninja on the GitHub runner.
 
 The runner downloads the single `.z64` asset from release `rom-v1` in the private ROM
 repository and checks its SHA-1 against the value in the [README](../README.md). It then builds
-the game, checks the extracted ZIP for x64 binaries, runtime DLLs, and sampled ROM bytes, and
-attempts a timed launch. Download **Ultimate-VPW-Deluxe-Windows-x64.zip** from the successful run's
-**Artifacts** section.
+the game and checks the extracted ZIP for x64 binaries, runtime DLLs, and sampled ROM bytes.
+Download **Ultimate-VPW-Deluxe-Windows-x64.zip** from the run's **Artifacts** section.
+The workflow also tests the native file chooser with a ROM path containing spaces and non-ASCII
+characters. It captures the Windows Vulkan session in **Windows-x64-launch-evidence**.
 
 - The caller workflow in the private ROM repository runs on `codex/windows-x64-build`. It uses the
   private repository's GitHub Actions token with `permissions: contents: read` and calls
@@ -27,12 +28,11 @@ A push that changes the Windows build setup runs the recompiler toolchain check.
 ## Play on Windows
 
 Extract the ZIP on a Windows 10 or 11 x64 PC with a Direct3D 12-capable graphics card. Open the
-extracted folder and double-click **VPW64Deluxe.exe**. On the first launch, choose **Browse for ROM**,
-select your local Deluxe `.z64` file, and press **PLAY**. The ZIP carries the runtime DLLs and
-`portable.txt`, which keeps settings and saves in the extracted folder. The Actions package check
-covers the Windows executable and its dependencies. The timed launch reports when the runner
-lacks a compatible graphics device. A graphics and gameplay check uses a Windows PC with a
-compatible graphics card.
+extracted folder and double-click **VPW64Deluxe.exe**. Choose **LOAD ROM** and select your local
+Deluxe `.z64` file. The game starts as soon as verification and copying finish. Use **PLAY** on
+later launches. The ZIP carries the runtime DLLs and `portable.txt`, which keeps the verified ROM,
+settings and saves in the extracted folder. `debug.log` beside the EXE records ROM and graphics
+startup details for each launch.
 
 ## Build from the local kit
 

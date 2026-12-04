@@ -1,0 +1,48 @@
+diff --git a/recompui/src/base/ui_launcher.cpp b/recompui/src/base/ui_launcher.cpp
+--- a/recompui/src/base/ui_launcher.cpp
++++ b/recompui/src/base/ui_launcher.cpp
+@@ -418,6 +418,9 @@
+                     case recomp::RomValidationError::FailedToOpen:
+                         recompui::message_box("Failed to open ROM file.");
+                         break;
++                    case recomp::RomValidationError::FailedToSave:
++                        recompui::message_box("Could not save the verified ROM. Check the game folder permissions and available disk space.");
++                        break;
+                     case recomp::RomValidationError::NotARom:
+                         recompui::message_box("This is not a valid ROM file.");
+                         break;
+diff --git a/recompui/src/util/file.cpp b/recompui/src/util/file.cpp
+--- a/recompui/src/util/file.cpp
++++ b/recompui/src/util/file.cpp
+@@ -11,6 +11,7 @@
+ #include <iomanip>
+ 
+ #if defined(_WIN32)
++#include <objbase.h>
+ #include <Shlobj.h>
+ #elif defined(__linux__)
+ #include <unistd.h>
+@@ -21,6 +22,11 @@
+ 
+ namespace recompui {
+     static void perform_file_dialog_operation(const std::function<void(bool, const std::filesystem::path&)>& callback) {
++#if defined(_WIN32)
++        // The launcher can open the picker on the render thread. COM initialization
++        // belongs to the calling thread, even when NFD_Init ran on the main thread.
++        const HRESULT com_result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
++#endif
+         nfdnchar_t* native_path = nullptr;
+         nfdresult_t result = NFD_OpenDialogN(&native_path, nullptr, 0, nullptr);
+ 
+@@ -32,6 +38,11 @@
+             NFD_FreePathN(native_path);
+         }
+ 
++#if defined(_WIN32)
++        if (SUCCEEDED(com_result)) {
++            CoUninitialize();
++        }
++#endif
+         callback(success, path);
+     }
+ 

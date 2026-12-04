@@ -8,6 +8,7 @@ on:
       - 'CMakeLists.txt'
       - 'patches/**'
       - 'setup.sh'
+      - 'src/**'
       - 'tools/recomp_loop.py'
       - 'tools/regen.sh'
       - 'tools/release_scan.py'
@@ -88,3 +89,21 @@ jobs:
           path: dist/Ultimate-VPW-Deluxe-Windows-x64.zip
           archive: false
           if-no-files-found: error
+
+      - name: Check ROM selection and gameplay in the extracted ZIP
+        id: smoke
+        if: steps.package.outputs.zip_verified == 'true'
+        timeout-minutes: 8
+        run: |
+          pwsh -NoProfile -STA -File tools/windows/smoke.ps1 `
+            -Archive dist/Ultimate-VPW-Deluxe-Windows-x64.zip `
+            -Rom rom/vpw64deluxe.z64 -Evidence work/windows-smoke-evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows launch evidence
+        if: ${{ !cancelled() && steps.smoke.conclusion != 'skipped' && steps.package.outputs.zip_verified == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Windows-x64-launch-evidence
+          path: work/windows-smoke-evidence/
+          if-no-files-found: warn
