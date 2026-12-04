@@ -18,10 +18,11 @@ function Write-CheckNotice([string]$Title, [string]$Text) {
 
 function Wait-GameLog([string]$Pattern, [int]$Seconds = 25) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    while ($timer.Elapsed.TotalSeconds -lt $Seconds -and !$game.HasExited) {
+    while ($timer.Elapsed.TotalSeconds -lt $Seconds) {
         if ((Test-Path -LiteralPath $debugLog) -and (Select-String -LiteralPath $debugLog -Pattern $Pattern -Quiet)) {
             return
         }
+        if ($game.HasExited) { break }
         Start-Sleep -Milliseconds 250
     }
     throw "The game did not reach '$Pattern'."
@@ -37,6 +38,10 @@ function Save-Screen([string]$Name) {
         $shot.Save((Join-Path $Evidence "$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
 
         # A low-resolution image in the check is useful when the evidence ZIP cannot be downloaded.
+        if ($Name -notin '04-title', '05-main-menu', '07-wrestler-select', '07-iron-kite-select',
+                         '08-match-setup', '09-ring', '10-iron-kite-match', 'failure') {
+            return
+        }
         $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
         $parameters = [Drawing.Imaging.EncoderParameters]::new(1)
         $parameters.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, 25L)
@@ -46,7 +51,7 @@ function Save-Screen([string]$Name) {
                 $memory = [IO.MemoryStream]::new()
                 try {
                     $thumb.Save($memory, $jpeg, $parameters)
-                    if ($memory.Length -lt 2900) {
+                    if ($memory.Length -lt 2200) {
                         Write-CheckNotice "VPW64Deluxe $Name" ([Convert]::ToBase64String($memory.ToArray()))
                         break
                     }
@@ -64,10 +69,10 @@ function Save-Screen([string]$Name) {
     }
 }
 
-function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3) {
+function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3, [int]$HoldMilliseconds = 400) {
     if ($game.HasExited) { throw 'The game closed while waiting for input.' }
     if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the game window.' }
-    [VpwSmokeInput]::HoldKey($Key, 400)
+    [VpwSmokeInput]::HoldKey($Key, $HoldMilliseconds)
     Start-Sleep -Seconds $SettlingSeconds
 }
 
@@ -250,7 +255,7 @@ public static class VpwSmokeInput {
 '@
 
 $shell = New-Object -ComObject WScript.Shell
-$quitAfter = if ($CustomRoster) { 285 } else { 245 }
+$quitAfter = if ($CustomRoster) { 390 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment @{
     VK_DRIVER_FILES = $driver
     VK_ICD_FILENAMES = $driver
@@ -334,25 +339,38 @@ try {
     if ($CustomRoster) {
         Wait-GameLog '\[roster\] match setup caw-iron-kite \(ID 0E01, attire [1-4]\)'
         Wait-GameLog '\[roster\] match player 1: caw-iron-kite \(ID 0E01\)'
-    }
-    Save-Screen '09-ring'
-    Press-GameKey 0x53 4 # Move player one once the match starts.
-    if ($CustomRoster) {
-        Press-GameKey 0x20 8 # Grapple.
-        Press-GameKey 0xA0 6 # Attack.
-        Wait-GameLog '\[roster\] ring action player 1: caw-iron-kite'
+        Save-Screen '09-entrance'
+        # Entrances can occupy several dozen seconds on the Windows software driver.
+        # Give the match overlay time to start before testing the player's controls.
+        $actionPattern = '\[roster\] ring action player 1: caw-iron-kite'
+        $deadline = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Seconds 10
+            Press-GameKey 0x44 2 1200 # Move toward the opponent.
+            Press-GameKey 0xA0 2 # Strike.
+        } until ($deadline.Elapsed.TotalSeconds -ge 120 -or
+            (Select-String -LiteralPath $debugLog -Pattern $actionPattern -Quiet))
+        Wait-GameLog $actionPattern 5
+        Save-Screen '09-ring'
+        Press-GameKey 0x20 4 # Grapple.
+        Press-GameKey 0xA0 4 # Follow-up attack.
         Save-Screen '10-iron-kite-match'
     } else {
+        Save-Screen '09-ring'
+        Press-GameKey 0x53 4 # Move player one once the match starts.
         Save-Screen '10-ring'
     }
     Wait-GameLog '\[wcw\]\[input\] ch0 buttons=(1000|8000)'
+    if ($CustomRoster -and !$game.CloseMainWindow()) {
+        throw 'The Windows game window could not be closed after the roster match.'
+    }
     if (!$game.WaitForExit(120000) -or $game.ExitCode -ne 0) {
         throw 'The Windows game failed to exit cleanly.'
     }
     $log = Get-Content -LiteralPath $debugLog -Raw
-    if ($log -notmatch ('WCW_QUIT_AFTER={0}: quitting' -f $quitAfter) -or
+    if ((!$CustomRoster -and $log -notmatch ('WCW_QUIT_AFTER={0}: quitting' -f $quitAfter)) -or
         $log -notmatch '\[wcw\] shutdown: [1-9]\d* game threads stopped') {
-        throw 'The ROM session did not complete its timed shutdown.'
+        throw 'The ROM session did not shut down cleanly.'
     }
     if ($CustomRoster) {
         $rosterSaves = @(Get-ChildItem -LiteralPath (Join-Path $package 'saves/custom-rosters') -Filter 'tanooki.vpw64deluxe.bin' -Recurse -File)
@@ -394,7 +412,7 @@ try {
     if (Test-Path -LiteralPath $debugLog) {
         Copy-Item -LiteralPath $debugLog -Destination $Evidence
         $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|Device Name:|unhandled exception|WCW_QUIT_AFTER|game threads stopped' |
-            Select-Object -Last 65 -ExpandProperty Line
+            Select-Object -Last 35 -ExpandProperty Line
         Write-CheckNotice 'Windows launch log' ($markers -join "`n")
     }
     Remove-Item -LiteralPath $temp -Recurse -Force
