@@ -202,6 +202,10 @@ target_sources(VPW64Deluxe PRIVATE ${SOURCES})
 # (sse2neon covers arm64).
 if (MSVC)
     target_compile_options(VPW64Deluxe PRIVATE /bigobj)
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SIZEOF_VOID_P EQUAL 8
+        AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64)$")
+        target_compile_options(VPW64Deluxe PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/clang:-msse4.1>)
+    endif()
 elseif (APPLE AND "x86_64" IN_LIST CMAKE_OSX_ARCHITECTURES)
     # Universal build: the Intel slice needs SSE4.1 for the RSP vector code; -Xarch_ limits the flag to that slice.
     target_compile_options(VPW64Deluxe PRIVATE -Xarch_x86_64 -msse4.1 -fno-strict-aliasing -fms-extensions)

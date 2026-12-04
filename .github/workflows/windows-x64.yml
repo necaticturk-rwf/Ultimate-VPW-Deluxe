@@ -64,6 +64,7 @@ jobs:
         run: ./tools/windows/build-ci.ps1 -ToolsOnly
 
       - name: Build, package, and verify the portable ZIP
+        id: package
         if: env.BUILD_PACKAGE == 'true'
         run: |
           python -m pip install capstone==5.0.9
@@ -81,7 +82,7 @@ jobs:
           }
 
       - name: Upload the portable ZIP
-        if: env.BUILD_PACKAGE == 'true'
+        if: ${{ !cancelled() && steps.package.outputs.zip_verified == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist/Ultimate-VPW-Deluxe-Windows-x64.zip

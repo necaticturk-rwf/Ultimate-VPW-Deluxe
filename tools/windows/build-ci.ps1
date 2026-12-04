@@ -146,8 +146,11 @@ try {
     Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
     $extractedPackage = Join-Path $unpacked $name
     Test-PortablePackage $extractedPackage
-    Test-PortableStartup $extractedPackage $rom
     Get-FileHash -LiteralPath $archive -Algorithm SHA256 | Format-List
+    if ($env:GITHUB_OUTPUT) {
+        'zip_verified=true' >> $env:GITHUB_OUTPUT
+    }
+    Test-PortableStartup $extractedPackage $rom
 } finally {
     Pop-Location
     subst.exe V: /D
