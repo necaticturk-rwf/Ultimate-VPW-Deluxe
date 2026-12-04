@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Archive,
     [Parameter(Mandatory)][string]$Rom,
-    [Parameter(Mandatory)][string]$Evidence
+    [Parameter(Mandatory)][string]$Evidence,
+    [switch]$CustomRoster
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,10 +70,9 @@ function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3) {
     Start-Sleep -Seconds $SettlingSeconds
 }
 
-function Select-RomFile([string]$Path) {
+function Select-LauncherFile([string]$Path, [double]$ButtonX) {
     if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
-    [VpwSmokeInput]::Click($gameWindow, 0.92, 0.95)
-    Wait-GameLog '\[rom\] opening file picker'
+    [VpwSmokeInput]::Click($gameWindow, $ButtonX, 0.95)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 15 -and !$game.HasExited) {
         if ([VpwSmokeInput]::SetDialogPath($game.Id, $Path)) { return }
@@ -239,12 +239,13 @@ public static class VpwSmokeInput {
 '@
 
 $shell = New-Object -ComObject WScript.Shell
+$quitAfter = if ($CustomRoster) { 285 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment @{
     VK_DRIVER_FILES = $driver
     VK_ICD_FILENAMES = $driver
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
-    WCW_QUIT_AFTER = '245'
+    WCW_QUIT_AFTER = [string]$quitAfter
     VPW_MUTE = '1'
 }
 
@@ -256,17 +257,36 @@ try {
     [void][VpwSmokeInput]::ShowWindow($gameWindow, 3) # Maximize on the runner's desktop.
     Start-Sleep -Seconds 4
     Save-Screen '01-launcher'
-    Select-RomFile $invalidRom
+    $playButtonX = 0.92
+    if ($CustomRoster) {
+        $example = Join-Path $package 'examples/wrestlers/iron-kite/wrestler.json'
+        Select-LauncherFile $example 0.47
+        Wait-GameLog '\[roster\] installed caw-iron-kite'
+        Start-Sleep -Seconds 2
+        Save-Screen '01-iron-kite-imported'
+        $installed = Join-Path $package 'wrestlers/caw-iron-kite/wrestler.json'
+        if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash) {
+            throw 'The installed wrestler differs from the selected manifest.'
+        }
+        Press-GameKey 0x09 1
+        Press-GameKey 0x0D 2
+        $playButtonX = 0.69
+    }
+
+    Select-LauncherFile $invalidRom $playButtonX
     Wait-GameLog '\[rom\] selection failed \(2\)'
     Start-Sleep -Seconds 2
     Save-Screen '02-invalid-rom'
     Press-GameKey 0x09 1 # Focus the error prompt's OK button.
     Press-GameKey 0x0D 2
 
-    Select-RomFile $validRom
+    Select-LauncherFile $validRom $playButtonX
     Wait-GameLog '\[rom\] verified ROM saved'
     Wait-GameLog '\[rom\] stored ROM loaded into the runtime'
     Wait-GameLog '\[boot\] entering the game engine'
+    if ($CustomRoster) {
+        Wait-GameLog '\[roster\] caw-iron-kite loaded in Edit 1, slot 1'
+    }
     $storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
     if ((Get-FileHash -LiteralPath $storedRom -Algorithm SHA1).Hash -ne (Get-FileHash -LiteralPath $Rom -Algorithm SHA1).Hash) {
         throw 'The ROM saved next to the executable does not match the selected ROM.'
@@ -274,7 +294,7 @@ try {
     Write-CheckNotice 'Windows ROM selection' 'The native picker rejected an invalid file, loaded the Unicode path, and saved the verified ROM beside the EXE.'
 
     Start-Sleep -Seconds 41
-    Save-Screen '03-title'
+    if (!$CustomRoster) { Save-Screen '03-title' }
     Start-Sleep -Seconds 6
     Save-Screen '04-title'
     Press-GameKey 0x0D 15 # Start, then wait for the menu animation.
@@ -285,24 +305,43 @@ try {
     Press-GameKey 0x20 10 # Single Match.
     Press-GameKey 0x20 10 # Default venue.
     Press-GameKey 0x53 2 # N64 D-pad Down, select the CPU opponent.
+    if ($CustomRoster) {
+        Press-GameKey 0x20 12 # Confirm the opponent type.
+        Press-GameKey 0x20 12 # Confirm the match setup.
+        Press-GameKey 0x41 3 # Previous roster group, Edit 2.
+        Press-GameKey 0x41 5 # Edit 1.
+        Save-Screen '07-iron-kite-select'
+    }
     foreach ($press in 1..7) {
         Press-GameKey 0x20 3
-        if ($press -eq 3) { Save-Screen '07-wrestler-select' }
+        if ($press -eq 3 -and !$CustomRoster) { Save-Screen '07-wrestler-select' }
     }
     Press-GameKey 0x0D 4 # Start the configured match.
     Save-Screen '08-match-setup'
     Press-GameKey 0x20 12
     Save-Screen '09-ring'
     Press-GameKey 0x53 4 # Move player one once the match starts.
-    Save-Screen '10-ring'
+    if ($CustomRoster) {
+        Press-GameKey 0x20 25
+        Save-Screen '10-iron-kite-match'
+    } else {
+        Save-Screen '10-ring'
+    }
     Wait-GameLog '\[wcw\]\[input\] ch0 buttons=(1000|8000)'
     if (!$game.WaitForExit(120000) -or $game.ExitCode -ne 0) {
         throw 'The Windows game failed to exit cleanly.'
     }
     $log = Get-Content -LiteralPath $debugLog -Raw
-    if ($log -notmatch 'WCW_QUIT_AFTER=245: quitting' -or
+    if ($log -notmatch ('WCW_QUIT_AFTER={0}: quitting' -f $quitAfter) -or
         $log -notmatch '\[wcw\] shutdown: [1-9]\d* game threads stopped') {
         throw 'The ROM session did not complete its timed shutdown.'
+    }
+    if ($CustomRoster) {
+        $standardSave = Join-Path $package 'saves/tanooki.vpw64deluxe.bin'
+        $rosterSave = Get-ChildItem -LiteralPath (Join-Path $package 'saves/rosters') -Filter 'tanooki.vpw64deluxe.bin' -Recurse -File
+        if ((Test-Path -LiteralPath $standardSave) -or !$rosterSave) {
+            throw 'The custom roster did not use a separate save profile.'
+        }
     }
 } catch {
     Write-CheckNotice 'Windows smoke failure' $_.Exception.Message
@@ -317,7 +356,7 @@ try {
     }
     if (Test-Path -LiteralPath $debugLog) {
         Copy-Item -LiteralPath $debugLog -Destination $Evidence
-        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|Device Name:|unhandled exception|WCW_QUIT_AFTER|game threads stopped' |
+        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|Device Name:|unhandled exception|WCW_QUIT_AFTER|game threads stopped' |
             Select-Object -Last 25 -ExpandProperty Line
         Write-CheckNotice 'Windows launch log' ($markers -join "`n")
     }
