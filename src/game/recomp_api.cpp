@@ -2,7 +2,7 @@
 #include <setjmp.h>
 #include <cstdio>
 
-#include "recomp.h"
+#include "recomp_game_api.h"
 #include "librecomp/helpers.hpp"
 #include "ultramodern/ultramodern.hpp"
 #include "ultramodern/config.hpp"

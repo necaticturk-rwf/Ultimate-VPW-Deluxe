@@ -12,6 +12,7 @@ rom_file_path = "vpw2.z64"
 bss_section_suffix = "_bss"
 symbols_file_path = "syms/dump.toml"
 output_func_path = "RecompiledFuncs"
+recomp_include = '#include "recomp_game_api.h"'
 trace_mode = false
 
 [patches]
