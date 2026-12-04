@@ -28,6 +28,33 @@ function Wait-GameLog([string]$Pattern, [int]$Seconds = 25) {
     throw "The game did not reach '$Pattern'."
 }
 
+function Read-MatchSamples {
+    foreach ($file in Get-ChildItem -LiteralPath $package -Filter 'ram-*.bin' -File) {
+        if ($file.Length -ne 8MB -or $readSamples.Contains($file.Name)) { continue }
+        try {
+            $ram = [IO.File]::ReadAllBytes($file.FullName)
+        } catch [IO.IOException] {
+            continue # The game may still be closing this snapshot.
+        }
+        [void]$readSamples.Add($file.Name)
+        # The runtime stores guest words in host order. For halfwords the byte offset is
+        # XORed with 2. The fighter layout and active-match checks are in notes/ram-map.md.
+        $active = $true
+        foreach ($record in 0x16C450, 0x16C764) {
+            $condition = [BitConverter]::ToUInt16($ram, ($record + 0x26) -bxor 2)
+            $ceiling = [BitConverter]::ToUInt16($ram, ($record + 0x28) -bxor 2)
+            $move = [BitConverter]::ToUInt32($ram, $record + 0x2F0)
+            $active = $active -and $condition -le $ceiling -and $ceiling -gt 0 -and $ceiling -le 255 -and
+                $move -ge 0x80000400u -and $move -lt 0x80800000u
+        }
+        $player = [BitConverter]::ToUInt16($ram, 0x0B5CC0 -bxor 2)
+        $action = [BitConverter]::ToUInt16($ram, (0x16C450 + 0x1E) -bxor 2)
+        '{0} player1=0x{1:X4} action=0x{2:X4} active={3}' -f $file.Name, $player, $action, $active |
+            Add-Content -LiteralPath (Join-Path $Evidence 'ring-state.txt')
+        if ($active -and $player -eq 0x0E01) { $action }
+    }
+}
+
 function Save-Screen([string]$Name) {
     if ($game.HasExited) { throw "The game exited before $Name." }
     $screen = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -255,15 +282,37 @@ public static class VpwSmokeInput {
 '@
 
 $shell = New-Object -ComObject WScript.Shell
-$quitAfter = if ($CustomRoster) { 390 } else { 245 }
-$game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment @{
+$renderEnvironment = @{
     VK_DRIVER_FILES = $driver
     VK_ICD_FILENAMES = $driver
+    VPW_MUTE = '1'
+}
+if ($CustomRoster -and !$BaselineSave) {
+    # Seed an ordinary Deluxe save when this test is run against a retained ZIP on its own.
+    $seed = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
+        WCW_AUTOBOOT = $validRom
+        WCW_QUIT_AFTER = '45'
+        VPW_RAM_SNAP = $null
+    })
+    if (!$seed.WaitForExit(65000) -or $seed.ExitCode -ne 0 -or !(Test-Path -LiteralPath $standardSave -PathType Leaf)) {
+        if (!$seed.HasExited) { Stop-Process -InputObject $seed -ErrorAction SilentlyContinue }
+        throw 'The ordinary Deluxe session did not create a standard save.'
+    }
+    $BaselineSave = Join-Path $temp 'baseline.bin'
+    Copy-Item -LiteralPath $standardSave -Destination $BaselineSave
+    $baselineSaveHash = (Get-FileHash -LiteralPath $BaselineSave -Algorithm SHA256).Hash
+    Remove-Item -LiteralPath (Join-Path $package 'tanooki.vpw64deluxe.z64'), $debugLog -ErrorAction SilentlyContinue
+}
+
+$readSamples = [Collections.Generic.HashSet[string]]::new()
+$sampleTimes = if ($CustomRoster) { (55..95 | ForEach-Object { $_ * 4000 }) -join ',' } else { $null }
+$quitAfter = if ($CustomRoster) { 390 } else { 245 }
+$game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
     WCW_QUIT_AFTER = [string]$quitAfter
-    VPW_MUTE = '1'
-}
+    VPW_RAM_SNAP = $sampleTimes
+})
 
 try {
     Wait-GameLog '\[wcw\] create_render_context done' 35
@@ -340,17 +389,23 @@ try {
         Wait-GameLog '\[roster\] match setup caw-iron-kite \(ID 0E01, attire [1-4]\)'
         Wait-GameLog '\[roster\] match player 1: caw-iron-kite \(ID 0E01\)'
         Save-Screen '09-entrance'
-        # Entrances can occupy several dozen seconds on the Windows software driver.
-        # Give the match overlay time to start before testing the player's controls.
-        $actionPattern = '\[roster\] ring action player 1: caw-iron-kite'
+        # Read the actual fighter state after the match starts and during movement and attacks.
+        $actions = [Collections.Generic.HashSet[int]]::new()
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         do {
-            Start-Sleep -Seconds 10
             Press-GameKey 0x44 2 1200 # Move toward the opponent.
             Press-GameKey 0xA0 2 # Strike.
-        } until ($deadline.Elapsed.TotalSeconds -ge 120 -or
-            (Select-String -LiteralPath $debugLog -Pattern $actionPattern -Quiet))
-        Wait-GameLog $actionPattern 5
+            foreach ($action in Read-MatchSamples) { [void]$actions.Add($action) }
+        } until ($deadline.Elapsed.TotalSeconds -ge 132 -or $actions.Count -ge 2)
+        if ($actions.Count -lt 2) {
+            $sampleLog = Join-Path $Evidence 'ring-state.txt'
+            if (Test-Path -LiteralPath $sampleLog) {
+                Write-CheckNotice 'Last ring states' ((Get-Content -LiteralPath $sampleLog -Tail 12) -join "`n")
+            }
+            throw 'The ring state did not show Iron Kite performing distinct actions.'
+        }
+        $codes = ($actions | Sort-Object | ForEach-Object { '0x{0:X4}' -f $_ }) -join ', '
+        Write-CheckNotice 'Windows ring state' "Iron Kite (ID 0E01) performed native actions $codes."
         Save-Screen '09-ring'
         Press-GameKey 0x20 4 # Grapple.
         Press-GameKey 0xA0 4 # Follow-up attack.
