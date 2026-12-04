@@ -65,12 +65,13 @@ function Save-Screen([string]$Name) {
 function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3) {
     if ($game.HasExited) { throw 'The game closed while waiting for input.' }
     if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the game window.' }
-    [VpwSmokeInput]::HoldKey($Key, 650)
+    [VpwSmokeInput]::HoldKey($Key, 400)
     Start-Sleep -Seconds $SettlingSeconds
 }
 
 function Select-RomFile([string]$Path) {
-    Press-GameKey 0x0D 0 # Return on the launcher's primary action.
+    if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
+    [VpwSmokeInput]::Click($gameWindow, 0.92, 0.95)
     Wait-GameLog '\[rom\] opening file picker'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
@@ -155,7 +156,15 @@ using System.Text;
 using System.Threading;
 
 public static class VpwSmokeInput {
+    [StructLayout(LayoutKind.Sequential)] private struct Bounds { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
+    [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint key, uint mapType);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out Bounds rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out int processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -170,9 +179,24 @@ public static class VpwSmokeInput {
     }
 
     public static void HoldKey(byte key, int milliseconds) {
-        keybd_event(key, 0, 0, UIntPtr.Zero);
+        byte scan = (byte)MapVirtualKey(key, 0);
+        keybd_event(key, scan, 0, UIntPtr.Zero);
         Thread.Sleep(milliseconds);
-        keybd_event(key, 0, 2, UIntPtr.Zero);
+        keybd_event(key, scan, 2, UIntPtr.Zero);
+    }
+
+    public static void Click(IntPtr window, double x, double y) {
+        if (!GetClientRect(window, out Bounds rect)) {
+            throw new InvalidOperationException("The game has no client area.");
+        }
+        var target = new Point { X = (int)(rect.Right * x), Y = (int)(rect.Bottom * y) };
+        if (!ClientToScreen(window, ref target) || !SetCursorPos(target.X, target.Y)) {
+            throw new InvalidOperationException("Could not move the cursor over the game.");
+        }
+        Thread.Sleep(250);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+        Thread.Sleep(120);
+        mouse_event(4, 0, 0, 0, UIntPtr.Zero);
     }
 }
 '@
@@ -183,19 +207,24 @@ $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru
     VK_ICD_FILENAMES = $driver
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
-    WCW_QUIT_AFTER = '175'
+    WCW_QUIT_AFTER = '245'
     VPW_MUTE = '1'
 }
 
 try {
     Wait-GameLog '\[wcw\] create_render_context done' 35
+    $game.Refresh()
+    $gameWindow = $game.MainWindowHandle
+    if (!$gameWindow) { throw 'The Windows game window did not appear.' }
+    [void][VpwSmokeInput]::ShowWindow($gameWindow, 3) # Maximize on the runner's desktop.
     Start-Sleep -Seconds 4
     Save-Screen '01-launcher'
     Select-RomFile $invalidRom
     Wait-GameLog '\[rom\] selection failed \(2\)'
     Start-Sleep -Seconds 2
     Save-Screen '02-invalid-rom'
-    Press-GameKey 0x0D 2 # Close the in-game error prompt.
+    Press-GameKey 0x09 1 # Focus the error prompt's OK button.
+    Press-GameKey 0x0D 2
 
     Select-RomFile $validRom
     Wait-GameLog '\[rom\] verified ROM saved'
@@ -211,35 +240,37 @@ try {
     Save-Screen '03-title'
     Start-Sleep -Seconds 6
     Save-Screen '04-title'
-    Press-GameKey 0x0D 5 # Start.
+    Press-GameKey 0x0D 15 # Start, then wait for the menu animation.
     Save-Screen '05-main-menu'
 
-    Press-GameKey 0x20 4 # A, Exhibition.
+    Press-GameKey 0x20 12 # A, Exhibition.
     Save-Screen '06-exhibition'
-    Press-GameKey 0x20 4 # Single Match.
-    Press-GameKey 0x20 4 # Default venue.
-    Press-GameKey 0x4B 1 # N64 D-pad Down, select the CPU opponent.
+    Press-GameKey 0x20 10 # Single Match.
+    Press-GameKey 0x20 10 # Default venue.
+    Press-GameKey 0x53 2 # N64 D-pad Down, select the CPU opponent.
     foreach ($press in 1..7) {
         Press-GameKey 0x20 3
         if ($press -eq 3) { Save-Screen '07-wrestler-select' }
     }
     Press-GameKey 0x0D 4 # Start the configured match.
     Save-Screen '08-match-setup'
-    Press-GameKey 0x20 7
+    Press-GameKey 0x20 12
     Save-Screen '09-ring'
     Press-GameKey 0x53 4 # Move player one once the match starts.
     Save-Screen '10-ring'
     Wait-GameLog '\[wcw\]\[input\] ch0 buttons=(1000|8000)'
-    if (!$game.WaitForExit(55000) -or $game.ExitCode -ne 0) {
+    if (!$game.WaitForExit(120000) -or $game.ExitCode -ne 0) {
         throw 'The Windows game failed to exit cleanly.'
     }
     $log = Get-Content -LiteralPath $debugLog -Raw
-    if ($log -notmatch 'WCW_QUIT_AFTER=175: quitting' -or
+    if ($log -notmatch 'WCW_QUIT_AFTER=245: quitting' -or
         $log -notmatch '\[wcw\] shutdown: [1-9]\d* game threads stopped') {
         throw 'The ROM session did not complete its timed shutdown.'
     }
 } catch {
-    if (!$game.HasExited) { Save-Screen 'failure' }
+    if (!$game.HasExited) {
+        try { Save-Screen 'failure' } catch { Write-Warning $_.Exception.Message }
+    }
     throw
 } finally {
     if (!$game.HasExited) {
