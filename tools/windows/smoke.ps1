@@ -76,7 +76,7 @@ function Save-Screen([string]$Name) {
                          '08-match-setup', '09-ring', '10-iron-kite-match', 'edit-iron-kite-fields',
                          'edit-iron-kite-height', 'mode-menu', 'mode-iron-kite-second-position',
                          'mode-iron-kite-in-ring', 'mode-custom-2', 'mode-random-custom',
-                         'wm2000-source-roster', 'wm2000-imported-profiles', 'failure') {
+                         'wm2000-importer-panel', 'wm2000-source-roster', 'wm2000-imported-profiles', 'failure') {
             return
         }
         $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
@@ -395,11 +395,12 @@ function Enter-LauncherFile([string]$Path) {
 }
 
 function Test-SourceImporter {
-    # The launcher starts focused on Play. Two Left inputs reach Import Wrestlers.
-    Press-GameKey 0x25 1 130
-    Press-GameKey 0x25 1 130
-    Press-GameKey 0x0D 1 130
+    # Maximize notifications can switch the launcher's input mode before the first key.
+    if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
+    [VpwSmokeInput]::Click($gameWindow, 0.59, 0.95)
     Wait-GameLog '\[import\] launcher page opened' 6
+    Start-Sleep -Seconds 1
+    Save-Screen 'wm2000-importer-panel'
     Press-GameKey 0x0D 1 130
     Enter-LauncherFile $SourceRom
     Wait-GameLog '\[import\] WM2000 NTSC-U revision 0 verified; 75 source entries'
