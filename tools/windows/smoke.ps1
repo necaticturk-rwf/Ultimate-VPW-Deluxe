@@ -271,6 +271,7 @@ function Test-AdditionalRosterSelection {
             Press-GameKey 0x26 5 130 # C-Up, Random.
             $cursor = Get-RosterCursor
         }
+        Wait-GameLog '\[wcw\]\[input\] ch0 buttons=0008' 3
         if ($cursor.Group -lt 17 -or $cursor.Id -notmatch '^0E[0-9A-F]{2}$' -or $cursor.Count -ne 0) {
             throw 'The native Random control did not draw an installed custom wrestler.'
         }
@@ -496,10 +497,13 @@ public static class VpwSmokeInput {
     }
 
     public static void HoldKey(byte key, int milliseconds) {
-        byte scan = (byte)MapVirtualKey(key, 0);
-        keybd_event(key, scan, 0, UIntPtr.Zero);
+        // Windows distinguishes the cursor keys from the keypad with the extended scan-code flag.
+        uint mapped = MapVirtualKey(key, 4);
+        byte scan = (byte)mapped;
+        uint flags = (mapped & 0xff00u) == 0xe000u ? 1u : 0u;
+        keybd_event(key, scan, flags, UIntPtr.Zero);
         Thread.Sleep(milliseconds);
-        keybd_event(key, scan, 2, UIntPtr.Zero);
+        keybd_event(key, scan, flags | 2u, UIntPtr.Zero);
     }
 
     public static void Click(IntPtr window, double x, double y) {
