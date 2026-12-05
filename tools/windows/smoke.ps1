@@ -76,7 +76,8 @@ function Save-Screen([string]$Name) {
                          '08-match-setup', '09-ring', '10-iron-kite-match', 'edit-iron-kite-fields',
                          'edit-iron-kite-height', 'mode-menu', 'mode-iron-kite-second-position',
                          'mode-iron-kite-in-ring', 'mode-custom-2', 'mode-random-custom',
-                         'wm2000-importer-panel', 'wm2000-source-roster', 'wm2000-imported-profiles', 'failure') {
+                         'wm2000-importer-panel', 'wm2000-source-roster', 'wm2000-all-selected',
+                         'wm2000-imported-profiles', 'failure') {
             return
         }
         $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
@@ -407,18 +408,17 @@ function Test-SourceImporter {
     Start-Sleep -Seconds 2
     Save-Screen 'wm2000-source-roster'
 
-    # Left from the ROM button reaches Back. Down reaches Select All.
-    Press-GameKey 0x25 1 130
-    Press-GameKey 0x28 1 130
-    Press-GameKey 0x0D 1 130
-    Press-GameKey 0x0D 1 130
+    # The import actions sit below the scrollable roster. Use the native mouse targets
+    # because closing the Windows picker can move focus to Import Manifest.
+    [VpwSmokeInput]::Click($gameWindow, 0.07, 0.915)
+    Start-Sleep -Seconds 1
+    Save-Screen 'wm2000-all-selected'
+    [VpwSmokeInput]::Click($gameWindow, 0.22, 0.915)
     Enter-LauncherFile $sourceProfiles
     Wait-GameLog '\[import\] 2 ready, 73 missing profiles, 0 rejected'
     Save-Screen 'wm2000-imported-profiles'
     Write-CheckNotice 'Windows WM2000 importer' 'The native file picker loaded 75 source entries. Select All matched two original profiles and reported 73 unmatched entries.'
-    Press-GameKey 0x26 1 130
-    Press-GameKey 0x25 1 130
-    Press-GameKey 0x0D 1 130
+    [VpwSmokeInput]::Click($gameWindow, 0.055, 0.19)
     Wait-GameLog '\[import\] launcher page closed' 6
 }
 
