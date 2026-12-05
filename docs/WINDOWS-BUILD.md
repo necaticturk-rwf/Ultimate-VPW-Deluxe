@@ -12,6 +12,13 @@ Download **Ultimate-VPW-Deluxe-Windows-x64.zip** from the run's **Artifacts** se
 The workflow also tests the native file chooser with a ROM path containing spaces and non-ASCII
 characters. It captures the Windows Vulkan session in **Windows-x64-launch-evidence**.
 
+The expanded roster preview is built from `codex/full-roster-integration` by the private ROM
+repository's `codex/full-roster-integration-build` caller. The `codex/full-roster-artifact-check`
+workflow downloads the resulting ZIP and runs additional match selectors against the same
+executable. Per-mode screenshots and logs are available as **Windows-roster-evidence-*** artifacts.
+The runner uses a software Vulkan driver for these gameplay tests. The ZIP is intended to be
+extracted and run through `VPW64Deluxe.exe` with a local Deluxe ROM.
+
 - The caller workflow in the private ROM repository runs on `codex/windows-x64-build`. It uses the
   private repository's GitHub Actions token with `permissions: contents: read` and calls
   this workflow at a pinned source commit.

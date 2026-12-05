@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Evidence,
     [string]$BaselineSave,
     [switch]$CustomRoster,
-    [ValidateSet('Tag', 'ThreeWay', 'BattleRoyal', 'Elimination', 'League', 'Tournament', 'Watch')]
+    [ValidateSet('Tag', 'ThreeWay', 'BattleRoyal', 'Elimination', 'League', 'Tournament', 'Watch', 'ExtraPage')]
     [string]$RosterSelection
 )
 
@@ -74,7 +74,7 @@ function Save-Screen([string]$Name) {
         if ($Name -notin '04-title', '05-main-menu', '07-wrestler-select', '07-iron-kite-select',
                          '08-match-setup', '09-ring', '10-iron-kite-match', 'edit-iron-kite-fields',
                          'edit-iron-kite-height', 'mode-menu', 'mode-iron-kite-second-position',
-                         'mode-iron-kite-in-ring', 'failure') {
+                         'mode-iron-kite-in-ring', 'mode-custom-2', 'failure') {
             return
         }
         $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
@@ -158,7 +158,7 @@ function Confirm-RosterWrestler([hashtable]$Cursor) {
         Press-GameKey 0x20 6 130 # Select the wrestler, then confirm an available attire.
         $lineup = Get-RosterCursor -Mode -1
         if ($lineup.Count -gt $index -and $lineup.Selected[$index] -eq $expected) { return $lineup }
-        if ($lineup.Count -gt $index -or $null -eq $lineup.Id) { break }
+        if ($lineup.Count -gt $index) { break }
     }
     throw ('Position {0} expected {1:X4}, found {2:X4} (screen {3:X2}, {4} confirmed, tile {5}).' -f
         ($index + 1), $expected, $lineup.Selected[$index], $lineup.Screen, $lineup.Count, $lineup.Id)
@@ -219,7 +219,7 @@ function Test-AdditionalRosterSelection {
         Press-GameKey 0x20 12 130
     } else {
         Press-GameKey 0x20 12 130 # Exhibition match type menu.
-        $options = @{ Watch = 0; Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
+        $options = @{ ExtraPage = 0; Watch = 0; Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
         for ($choice = 0; $choice -lt $options[$RosterSelection]; ++$choice) { Press-GameKey 0x53 4 130 }
         if ($RosterSelection -eq 'Watch') {
             Press-GameKey 0x20 10 130 # Single Match.
@@ -242,6 +242,18 @@ function Test-AdditionalRosterSelection {
         throw 'The unfilled wrestler selector did not open on Iron Kite in Custom 1.'
     }
     Save-Screen 'mode-custom-roster'
+    if ($RosterSelection -eq 'ExtraPage') {
+        Press-GameKey 0x44 7 130
+        $cursor = Get-RosterCursor -Mode 0
+        if ($cursor.Group -ne 18 -or $cursor.Id -ne '0E09') {
+            throw ('Custom 2 did not expose the ninth manifest (group {0}, ID {1}).' -f $cursor.Group, $cursor.Id)
+        }
+        Save-Screen 'mode-custom-2'
+        $cursor = Confirm-RosterWrestler $cursor
+        if ($cursor.Selected[0] -ne 0x0E09) { throw 'The lineup did not retain the Custom 2 wrestler.' }
+        Write-CheckNotice 'Windows extra roster page' 'Nine manifests created Custom 2. The native selector committed its wrestler as ID 0E09.'
+        return
+    }
 
     Press-GameKey 0x44 8 130 # Select the first native group for the first participant.
     $cursor = Get-RosterCursor -Mode 0
@@ -263,8 +275,9 @@ function Test-AdditionalRosterSelection {
         $cursor = Confirm-RosterWrestler (Get-RosterCursor -Mode 0)
     }
     $started = '\[roster\] match player ([2-4]): caw-iron-kite \(ID 0E01\)'
+    $ringAction = '\[roster\] ring action player [2-4]: caw-iron-kite'
     foreach ($key in 0x20, 0x0D, 0x20, 0x0D, 0x20, 0x20) {
-        if (Select-String -LiteralPath $debugLog -Pattern $started -Quiet) {
+        if (Select-String -LiteralPath $debugLog -Pattern $ringAction -Quiet) {
             break
         }
         Press-GameKey $key 9 130 # Confirm the lineup and accept the match card.
@@ -493,6 +506,15 @@ if ($CustomRoster) {
     $installed = Join-Path $package 'wrestlers/caw-iron-kite/wrestler.json'
     if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash) {
         throw 'The ZIP did not install the Iron Kite example in the portable roster library.'
+    }
+    if ($RosterSelection -eq 'ExtraPage') {
+        # Use copies of the example in this disposable test installation to cover a second page.
+        $profile = Get-Content -LiteralPath $example -Raw | ConvertFrom-Json
+        foreach ($number in 1..8) {
+            $profile.id = 'caw-test-roster-{0:D2}' -f $number
+            $folder = New-Item -ItemType Directory -Path (Join-Path $package "wrestlers/$($profile.id)")
+            $profile | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder.FullName 'wrestler.json')
+        }
     }
     # Match an existing player's installation with a previously selected Deluxe ROM.
     Copy-Item -LiteralPath $validRom -Destination $storedRom -Force
