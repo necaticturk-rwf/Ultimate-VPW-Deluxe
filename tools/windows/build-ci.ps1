@@ -9,7 +9,7 @@ function Test-PortablePackage([string]$Package) {
     $required = @(
         'VPW64Deluxe.exe', 'SDL2.dll', 'dxcompiler.dll', 'dxil.dll', 'portable.txt',
         'recompcontrollerdb.txt', 'assets/InterVariable.ttf', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
-        'examples/wrestlers/iron-kite/wrestler.json'
+        'examples/wrestlers/iron-kite/wrestler.json', 'wrestlers/caw-iron-kite/wrestler.json'
     )
     foreach ($file in $required) {
         if (!(Test-Path -LiteralPath (Join-Path $Package $file) -PathType Leaf)) {
@@ -107,6 +107,9 @@ try {
         'LICENSE', 'THIRD_PARTY_NOTICES.md' -Destination $package
     Copy-Item -LiteralPath "$sdl/COPYING.txt" -Destination (Join-Path $package 'SDL2-COPYING.txt')
     Copy-Item -LiteralPath 'assets', 'examples' -Destination $package -Recurse
+    $starterWrestler = Join-Path $package 'wrestlers/caw-iron-kite'
+    New-Item -ItemType Directory -Path $starterWrestler -Force | Out-Null
+    Copy-Item -LiteralPath 'examples/wrestlers/iron-kite/wrestler.json' -Destination $starterWrestler
     Copy-Item -LiteralPath 'docs/CUSTOM-ROSTER.md' -Destination $package
     Remove-Item -LiteralPath (Join-Path $package 'assets/icon') -Recurse
     New-Item -ItemType File -Path (Join-Path $package 'portable.txt') | Out-Null

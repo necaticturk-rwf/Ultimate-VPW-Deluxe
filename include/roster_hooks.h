@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 void vpw64dx_init_roster(uint8_t* rdram, recomp_context* ctx);
+void vpw64dx_roster_select_initial_group(uint8_t* rdram, gpr screen);
 unsigned vpw64dx_roster_group_limit(uint8_t* rdram);
 gpr vpw64dx_roster_group_address(gpr address);
 int vpw64dx_roster_group_member(recomp_context* ctx, int short_id);

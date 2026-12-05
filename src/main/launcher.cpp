@@ -38,6 +38,8 @@ namespace {
     const Color good{61, 220, 132, 255};
     const Color warn{255, 196, 64, 255};
 
+    enum class Roster { Installed, Standard };
+
     const char* about_paragraphs[] = {
         "Hi, I'm Maddie. I make apps and games on my own at Tanooki Studios.",
         "Virtual Pro Wrestling 2 is the wrestling game I kept hearing was the best one on the Nintendo 64, "
@@ -95,7 +97,7 @@ namespace {
         if (valid) {
             st.rom_status->set_text("ROM verified");
             st.rom_status->set_color(good);
-            st.rom_file->set_text("Your Virtual Pro Wrestling 64 Deluxe ROM is stored and checked. Press PLAY.");
+            st.rom_file->set_text("Play includes installed wrestlers in Exhibition. Standard Roster opens the original roster.");
             st.play->set_text("PLAY");
         } else {
             st.rom_status->set_text("No ROM yet");
@@ -105,15 +107,18 @@ namespace {
         }
     }
 
-    void start_game_from_launcher(bool with_custom_roster = false) {
-        if (with_custom_roster) {
+    void start_game_from_launcher(Roster roster) {
+        bool custom = false;
+        if (roster == Roster::Installed) {
             std::string message;
-            if (!custom_roster::prepare(message)) {
+            const auto result = custom_roster::prepare(message);
+            if (result == custom_roster::Preparation::Failed) {
                 open_info_prompt("Could not start the custom roster", message, "OK", []() {}, ButtonStyle::Primary);
                 return;
             }
+            custom = result == custom_roster::Preparation::Ready;
         }
-        fprintf(stderr, "[boot] launcher requested game start\n");
+        fprintf(stderr, "[boot] launcher requested game start (%s roster)\n", custom ? "custom" : "standard");
         recomp::start_game(st.game_id, {});
         hide_all_contexts();
     }
@@ -145,10 +150,10 @@ namespace {
         open_info_prompt("Could not load the ROM", message, "OK", []() {}, ButtonStyle::Primary);
     }
 
-    void browse_for_rom(bool start_after_selection, bool with_custom_roster = false) {
+    void browse_for_rom(bool start_after_selection, Roster roster = Roster::Installed) {
         NFD_ClearError();
         fprintf(stderr, "[rom] opening file picker\n");
-        file::open_file_dialog([start_after_selection, with_custom_roster](bool success, const std::filesystem::path& path) {
+        file::open_file_dialog([start_after_selection, roster](bool success, const std::filesystem::path& path) {
             if (!success) {
                 if (NFD_GetError() != nullptr) {
                     fprintf(stderr, "[vpw64dx] file picker failed: %s\n", NFD_GetError());
@@ -178,9 +183,17 @@ namespace {
 
             refresh_rom_state();
             if (start_after_selection) {
-                start_game_from_launcher(with_custom_roster);
+                start_game_from_launcher(roster);
             }
         });
+    }
+
+    void play_with_roster(Roster roster) {
+        if (recomp::is_rom_valid(st.game_id)) {
+            start_game_from_launcher(roster);
+        } else {
+            browse_for_rom(true, roster);
+        }
     }
 
     void import_wrestler() {
@@ -345,30 +358,19 @@ void vpw64dx_build_launcher(LauncherMenu* menu, const std::u8string& game_id, co
     footer->set_border_top_width(1.0f); footer->set_border_top_color(panel_border);
     Button* import_button = ctx.create_element<Button>(footer, "Import Wrestler", ButtonStyle::Secondary, ButtonSize::Large);
     import_button->add_pressed_callback(import_wrestler);
-    Button* custom_play = ctx.create_element<Button>(footer, "Play Custom Roster", ButtonStyle::Secondary, ButtonSize::Large);
-    custom_play->add_pressed_callback([]() {
-        if (recomp::is_rom_valid(st.game_id)) {
-            start_game_from_launcher(true);
-        } else {
-            browse_for_rom(true, true);
-        }
-    });
+    Button* standard_play = ctx.create_element<Button>(footer, "Standard Roster", ButtonStyle::Secondary, ButtonSize::Large);
+    standard_play->set_width(220.0f);
+    standard_play->add_pressed_callback([]() { play_with_roster(Roster::Standard); });
     st.play = ctx.create_element<Button>(footer, "PLAY", ButtonStyle::Primary, ButtonSize::Large);
     st.play->set_width(220.0f);
-    st.play->add_pressed_callback([]() {
-        if (recomp::is_rom_valid(st.game_id)) {
-            start_game_from_launcher();
-        } else {
-            browse_for_rom(true);
-        }
-    });
+    st.play->add_pressed_callback([]() { play_with_roster(Roster::Installed); });
     st.play->set_nav(NavDirection::Up, st.nav_game);
     for (Button* b : { st.nav_game, st.nav_settings, st.nav_about }) b->set_nav(NavDirection::Down, st.play);
     st.back_button->set_nav(NavDirection::Down, st.play);
-    st.play->set_nav(NavDirection::Left, custom_play);
-    custom_play->set_nav(NavDirection::Right, st.play);
-    custom_play->set_nav(NavDirection::Left, import_button);
-    import_button->set_nav(NavDirection::Right, custom_play);
+    st.play->set_nav(NavDirection::Left, standard_play);
+    standard_play->set_nav(NavDirection::Right, st.play);
+    standard_play->set_nav(NavDirection::Left, import_button);
+    import_button->set_nav(NavDirection::Right, standard_play);
     import_button->set_nav(NavDirection::Left, st.browse);
     st.play->set_as_primary_focus(true);
     ctx.set_autofocus_element(st.play);

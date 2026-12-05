@@ -73,7 +73,7 @@ function Save-Screen([string]$Name) {
         $parameters = [Drawing.Imaging.EncoderParameters]::new(1)
         $parameters.Param[0] = [Drawing.Imaging.EncoderParameter]::new([Drawing.Imaging.Encoder]::Quality, 25L)
         try {
-            foreach ($width in 224, 160, 112) {
+            foreach ($width in 224, 160, 112, 96) {
                 $thumb = $shot.GetThumbnailImage($width, [int]($width * $screen.Height / $screen.Width), $null, [IntPtr]::Zero)
                 $memory = [IO.MemoryStream]::new()
                 try {
@@ -179,6 +179,7 @@ $invalidRom = Join-Path $romFolder 'Invalid.z64'
 Copy-Item -LiteralPath $Rom -Destination $validRom
 Set-Content -LiteralPath $invalidRom -Value 'Invalid ROM test'
 $debugLog = Join-Path $package 'debug.log'
+$storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -TypeDefinition @'
@@ -301,7 +302,16 @@ if ($CustomRoster -and !$BaselineSave) {
     $BaselineSave = Join-Path $temp 'baseline.bin'
     Copy-Item -LiteralPath $standardSave -Destination $BaselineSave
     $baselineSaveHash = (Get-FileHash -LiteralPath $BaselineSave -Algorithm SHA256).Hash
-    Remove-Item -LiteralPath (Join-Path $package 'tanooki.vpw64deluxe.z64'), $debugLog -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $debugLog -ErrorAction SilentlyContinue
+}
+if ($CustomRoster) {
+    $example = Join-Path $package 'examples/wrestlers/iron-kite/wrestler.json'
+    $installed = Join-Path $package 'wrestlers/caw-iron-kite/wrestler.json'
+    if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash) {
+        throw 'The ZIP did not install the Iron Kite example in the portable roster library.'
+    }
+    # Match an existing player's installation with a previously selected Deluxe ROM.
+    Copy-Item -LiteralPath $validRom -Destination $storedRom -Force
 }
 
 $readSamples = [Collections.Generic.HashSet[string]]::new()
@@ -322,41 +332,33 @@ try {
     [void][VpwSmokeInput]::ShowWindow($gameWindow, 3) # Maximize on the runner's desktop.
     Start-Sleep -Seconds 4
     Save-Screen '01-launcher'
-    $playButtonX = 0.92
     if ($CustomRoster) {
-        $example = Join-Path $package 'examples/wrestlers/iron-kite/wrestler.json'
-        Select-LauncherFile $example 0.47
-        Wait-GameLog '\[roster\] installed caw-iron-kite'
+        # The ordinary Play button must load the bundled wrestler on an existing ROM.
+        if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
+        [VpwSmokeInput]::Click($gameWindow, 0.92, 0.95)
+        Wait-GameLog '\[boot\] launcher requested game start \(custom roster\)'
+    } else {
+        $standardButtonX = 0.69
+        Select-LauncherFile $invalidRom $standardButtonX
+        Wait-GameLog '\[rom\] selection failed \(2\)'
         Start-Sleep -Seconds 2
-        Save-Screen '01-iron-kite-imported'
-        $installed = Join-Path $package 'wrestlers/caw-iron-kite/wrestler.json'
-        if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash) {
-            throw 'The installed wrestler differs from the selected manifest.'
-        }
-        Press-GameKey 0x09 1
+        Save-Screen '02-invalid-rom'
+        Press-GameKey 0x09 1 # Focus the error prompt's OK button.
         Press-GameKey 0x0D 2
-        $playButtonX = 0.69
+
+        Select-LauncherFile $validRom $standardButtonX
+        Wait-GameLog '\[rom\] verified ROM saved'
+        Wait-GameLog '\[boot\] launcher requested game start \(standard roster\)'
+        Write-CheckNotice 'Windows ROM selection' 'The native picker rejected an invalid file and saved the verified Unicode-path ROM beside the EXE.'
     }
-
-    Select-LauncherFile $invalidRom $playButtonX
-    Wait-GameLog '\[rom\] selection failed \(2\)'
-    Start-Sleep -Seconds 2
-    Save-Screen '02-invalid-rom'
-    Press-GameKey 0x09 1 # Focus the error prompt's OK button.
-    Press-GameKey 0x0D 2
-
-    Select-LauncherFile $validRom $playButtonX
-    Wait-GameLog '\[rom\] verified ROM saved'
     Wait-GameLog '\[rom\] stored ROM loaded into the runtime'
     Wait-GameLog '\[boot\] entering the game engine'
     if ($CustomRoster) {
         Wait-GameLog '\[roster\] caw-iron-kite loaded in Custom 1, slot 1 \(ID 0E01\)'
     }
-    $storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
     if ((Get-FileHash -LiteralPath $storedRom -Algorithm SHA1).Hash -ne (Get-FileHash -LiteralPath $Rom -Algorithm SHA1).Hash) {
         throw 'The ROM saved next to the executable does not match the selected ROM.'
     }
-    Write-CheckNotice 'Windows ROM selection' 'The native picker rejected an invalid file, loaded the Unicode path, and saved the verified ROM beside the EXE.'
 
     Start-Sleep -Seconds 41
     if (!$CustomRoster) { Save-Screen '03-title' }
@@ -373,9 +375,10 @@ try {
     if ($CustomRoster) {
         Press-GameKey 0x20 12 # Confirm the opponent type.
         Press-GameKey 0x20 12 # Confirm the match setup.
-        Press-GameKey 0x41 5 # Previous group from AJPW 1 wraps to Custom 1.
+        Wait-GameLog '\[roster\] selected Custom 1 when opening wrestler selection'
         Wait-GameLog '\[roster\] selector opened Custom 1'
         Save-Screen '07-iron-kite-select'
+        Write-CheckNotice 'Windows default roster' 'Play opened the bundled Iron Kite slot in Custom 1 from an existing ROM without an import or a group navigation step.'
     }
     $confirmations = if ($CustomRoster) { 5 } else { 7 }
     foreach ($press in 1..$confirmations) {
@@ -450,8 +453,13 @@ try {
             }
             Write-CheckNotice 'Native Edit slots' 'The standard save and the appearance and moves data of all 16 Edit wrestlers matched.'
         }
-    } elseif ($BaselineSave) {
-        Copy-Item -LiteralPath $standardSave -Destination $BaselineSave
+    } else {
+        if ($log -match '\[roster\] (prepared |caw-iron-kite loaded)') {
+            throw 'The Standard Roster button started a custom roster.'
+        }
+        if ($BaselineSave) {
+            Copy-Item -LiteralPath $standardSave -Destination $BaselineSave
+        }
     }
 } catch {
     Write-CheckNotice 'Windows smoke failure' $_.Exception.Message

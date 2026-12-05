@@ -5,23 +5,23 @@ palettes and a native Create-a-Wrestler move preset. The manifest contains setti
 to parts supplied by the Deluxe ROM.
 
 1. Extract the Windows ZIP into a writable folder.
-2. Open `VPW64Deluxe.exe` and choose **Import Wrestler**. Select
-   `examples/wrestlers/iron-kite/wrestler.json` inside the extracted folder.
-3. Choose **Play Custom Roster**. On the first launch, select your local Deluxe ROM when prompted.
-4. Open **Exhibition → Single Match**. At wrestler selection, move left once from the first group
-   to wrap to the new **CUSTOM 1** group. Choose Iron Kite in the first slot and select an attire.
+2. Open `VPW64Deluxe.exe` and choose **Play**. On the first launch, select your local Deluxe ROM when prompted.
+3. Open **Exhibition → Single Match**. The first wrestler selection opens on **CUSTOM 1** with
+   Iron Kite ready in the first slot. Use D-pad Left and Right (`A` and `D` on the keyboard) to
+   move between groups.
 
-The launcher copies a manifest to `wrestlers/<id>/wrestler.json` under the application’s
-configuration folder. On a portable installation that folder is beside the EXE. The library is
-read at launch and holds up to 16 wrestlers in **CUSTOM 1** and **CUSTOM 2**. The second group
-appears once the first is full. To remove a wrestler, close the game and move its folder outside
-`wrestlers`. Adding or removing an ID selects a save profile for the resulting slot assignments.
+Iron Kite is installed in `wrestlers/caw-iron-kite/` in the ZIP. Use **Import Wrestler** to add
+another compatible manifest. The launcher copies it to `wrestlers/<id>/wrestler.json` beside
+the EXE on a portable installation. The library holds up to 16 wrestlers in **CUSTOM 1** and
+**CUSTOM 2**. The second group appears once the first is full. To remove a wrestler, close the
+game and move its folder outside `wrestlers`. Adding or removing an ID selects a save profile
+for the resulting slot assignments.
 
-**Play** opens the standard Deluxe save. **Play Custom Roster** uses a profile under
-`saves/custom-rosters/`. When creating a profile, the launcher copies the current standard save
-if it exists. This carries over existing Edit wrestlers and unlocks. Later sessions with the
-same set of wrestler IDs open that profile. Installation, selection and match diagnostics appear
-in `debug.log` beside the EXE.
+**Standard Roster** opens the standard Deluxe save. With installed wrestlers, **Play** uses a
+profile under `saves/custom-rosters/`. When creating a profile, the launcher copies the current
+standard save if it exists. This carries over existing Edit wrestlers and unlocks. Later sessions
+with the same set of wrestler IDs open that profile. Installation, selection and match diagnostics
+appear in `debug.log` beside the EXE.
 
 ## Manifest format
 

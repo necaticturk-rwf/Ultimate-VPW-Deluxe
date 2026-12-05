@@ -37,6 +37,9 @@ namespace {
     constexpr uint32_t stock_groups_address = 0x800A4510;
     constexpr uint32_t custom_groups_address = stock_groups_address + stock_groups * group_size;
     constexpr gpr selector_mode_address = S32(0x80179060);
+    constexpr gpr selected_wrestler_address = S32(0x800A4166u);
+    constexpr gpr selected_group_address = S32(0x800A4168u);
+    constexpr gpr selected_group_record_address = S32(0x800A4180u);
     constexpr std::streamoff max_manifest_size = 8192;
     static_assert(id2_base + max_wrestlers <= 0x100);
     static_assert(7 + attire_count * 51 + 4 == appearance_size);
@@ -195,12 +198,13 @@ namespace {
         fprintf(stderr, "[roster] %s: %s\n", reinterpret_cast<const char*>(name.c_str()), error.c_str());
     }
 
-    bool read_library(std::vector<Wrestler>& wrestlers, std::string& error) {
+    bool read_library(std::vector<Wrestler>& wrestlers, std::string& error, bool report_rejected_library = false) {
         std::error_code ec;
         const auto root = library_path();
         if (!std::filesystem::exists(root, ec) && !ec) {
             return true;
         }
+        bool rejected = false;
         for (auto it = std::filesystem::directory_iterator(root, ec);
              !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
             if (!std::filesystem::is_directory(it->symlink_status(ec))) {
@@ -218,10 +222,12 @@ namespace {
             std::string issue;
             if (!read_manifest(manifest, wrestler, contents, issue)) {
                 log_rejected(manifest, issue);
+                rejected = true;
                 continue;
             }
             if (it->path().filename() != wrestler.id) {
                 log_rejected(manifest, "The folder name must match the wrestler ID.");
+                rejected = true;
                 continue;
             }
             wrestlers.push_back(std::move(wrestler));
@@ -233,6 +239,10 @@ namespace {
         }
         if (wrestlers.size() > max_wrestlers) {
             error = "The custom roster holds up to 16 wrestlers. Move a wrestler folder out of the library to make room.";
+            return false;
+        }
+        if (report_rejected_library && rejected && wrestlers.empty()) {
+            error = "The wrestler library contains no usable manifests. See debug.log for the rejected files.";
             return false;
         }
         std::ranges::sort(wrestlers, {}, &Wrestler::id);
@@ -265,6 +275,14 @@ bool custom_roster::install(const std::filesystem::path& manifest, std::string& 
     if (!read_library(current, message)) {
         return false;
     }
+    if (const auto existing = std::ranges::find(current, wrestler.id, &Wrestler::id); existing != current.end()) {
+        if (existing->appearance == wrestler.appearance && existing->moves == wrestler.moves && existing->name == wrestler.name) {
+            message = wrestler.name + " is already ready. Press Play and open Exhibition to use the custom groups.";
+            return true;
+        }
+        message = "A different wrestler is already installed with this ID.";
+        return false;
+    }
     if (current.size() == max_wrestlers) {
         message = "All 16 custom roster slots are in use.";
         return false;
@@ -291,19 +309,18 @@ bool custom_roster::install(const std::filesystem::path& manifest, std::string& 
         message = "The wrestler could not be saved in the custom roster folder.";
         return false;
     }
-    message = wrestler.name + " is ready. Choose Play Custom Roster and select CUSTOM 1 in Exhibition.";
+    message = wrestler.name + " is ready. Press Play and open Exhibition to use the custom groups.";
     fprintf(stderr, "[roster] installed %s\n", wrestler.id.c_str());
     return true;
 }
 
-bool custom_roster::prepare(std::string& message) {
+custom_roster::Preparation custom_roster::prepare(std::string& message) {
     std::vector<Wrestler> wrestlers;
-    if (!read_library(wrestlers, message)) {
-        return false;
+    if (!read_library(wrestlers, message, true)) {
+        return Preparation::Failed;
     }
     if (wrestlers.empty()) {
-        message = "Import a Deluxe custom wrestler manifest to start a custom roster. See debug.log for rejected files.";
-        return false;
+        return Preparation::Empty;
     }
     auto subfolder = save_subfolder(wrestlers);
     const auto saves = recomp::get_config_path() / "saves";
@@ -313,7 +330,7 @@ bool custom_roster::prepare(std::string& message) {
     if (ec) {
         log_rejected(profile_path, ec.message());
         message = "The separate custom roster save folder could not be created.";
-        return false;
+        return Preparation::Failed;
     }
     constexpr auto filename = "tanooki.vpw64deluxe.bin";
     const auto standard_save = saves / filename;
@@ -324,11 +341,12 @@ bool custom_roster::prepare(std::string& message) {
     if (ec) {
         log_rejected(profile_save, ec.message());
         message = "The current Deluxe save could not be copied into the custom roster profile.";
-        return false;
+        return Preparation::Failed;
     }
     ultramodern::set_initial_save_subfolder(std::move(subfolder));
     active_wrestlers = std::move(wrestlers);
-    return true;
+    fprintf(stderr, "[roster] prepared %zu installed wrestler(s)\n", active_wrestlers.size());
+    return Preparation::Ready;
 }
 
 // Decode the additional slots next to the stock loader, using independent guest storage.
@@ -369,6 +387,20 @@ void vpw64dx_init_roster(uint8_t* rdram, recomp_context* ctx) {
     }
     guest_group_count = static_cast<unsigned>(groups);
     guest_groups = storage;
+}
+
+void vpw64dx_roster_select_initial_group(uint8_t* rdram, gpr screen) {
+    // These two screens share the normal match wrestler selector. Other selectors
+    // use different mode flags and must keep their stock initial group.
+    static bool selected = false;
+    if (!guest_groups || selected || (screen != 0x13 && screen != 0x14) || MEM_W(0, selector_mode_address) != 0) {
+        return;
+    }
+    MEM_H(0, selected_wrestler_address) = 0;
+    MEM_H(0, selected_group_address) = stock_groups;
+    MEM_W(0, selected_group_record_address) = guest_groups;
+    selected = true;
+    fprintf(stderr, "[roster] selected Custom 1 when opening wrestler selection\n");
 }
 
 unsigned vpw64dx_roster_group_limit(uint8_t* rdram) {
@@ -465,7 +497,7 @@ void vpw64dx_roster_note_group(uint8_t* rdram) {
         return;
     }
     static int previous_group = -1;
-    const int group = MEM_HU(0, S32(0x800A4168u));
+    const int group = MEM_HU(0, selected_group_address);
     if (group == previous_group) {
         return;
     }

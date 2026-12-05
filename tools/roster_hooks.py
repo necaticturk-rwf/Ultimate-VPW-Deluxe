@@ -48,7 +48,10 @@ def patch_roster(directory):
             "8000B628": "if (vpw64dx_roster_lookup(ctx, VPW_ROSTER_ID2)) return;",
         },
         42: {"800F7504": "vpw64dx_init_roster(rdram, ctx);"},
-        54: {"8014D2C8": "vpw64dx_roster_note_group(rdram);"},
+        54: {
+            "8014D2C8": "vpw64dx_roster_note_group(rdram);",
+            "8014D5E8": "vpw64dx_roster_select_initial_group(rdram, ctx->r4);",
+        },
     }
 
     chosen_group = "MEM_W(0X4180, ctx->r1) = vpw64dx_roster_group_address(ctx->r2);"
