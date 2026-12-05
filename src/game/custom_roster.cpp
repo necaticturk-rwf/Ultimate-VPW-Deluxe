@@ -44,6 +44,7 @@ namespace {
     constexpr unsigned native_attire_size = 0x3E;
     constexpr unsigned native_moves_size = 0xC0;
     constexpr unsigned minimum_height_cm = 150;
+    constexpr unsigned minimum_weight_kg = 70;
     constexpr size_t native_appearance_size = attire_count * native_attire_size;
     constexpr size_t native_slot_size = native_appearance_size + native_moves_size;
     constexpr unsigned group_size = 0x38;
@@ -194,6 +195,24 @@ namespace {
             expected = (expected << 8) | byte;
         }
         return checksum(record.first(record.size() - 4)) == expected;
+    }
+
+    void set_profile_size(Wrestler& wrestler, const custom_roster::ImportProfile& profile) {
+        // The native profile decoder reads a 7-bit height, then an 8-bit weight, LSB first.
+        auto& record = wrestler.appearance;
+        unsigned fields = record[0] | (record[1] << 8);
+        if (profile.height_cm && *profile.height_cm >= minimum_height_cm && *profile.height_cm <= minimum_height_cm + 0x7F) {
+            fields = (fields & ~0x7Fu) | (*profile.height_cm - minimum_height_cm);
+        }
+        if (profile.weight_kg && *profile.weight_kg >= minimum_weight_kg && *profile.weight_kg <= minimum_weight_kg + 0xFF) {
+            fields = (fields & ~0x7F80u) | ((*profile.weight_kg - minimum_weight_kg) << 7);
+        }
+        record[0] = static_cast<uint8_t>(fields);
+        record[1] = static_cast<uint8_t>(fields >> 8);
+        const auto sum = checksum(std::span(record).first(appearance_size - 4));
+        for (size_t i = 0; i < 4; ++i) {
+            record[appearance_size - 4 + i] = static_cast<uint8_t>(sum >> (24 - 8 * i));
+        }
     }
 
     bool decode_hex(std::string_view text, std::span<uint8_t> bytes) {
@@ -620,6 +639,70 @@ namespace {
         }
         return hash;
     }
+
+    bool install_wrestler(Wrestler wrestler, std::string contents, std::string& message) {
+        std::vector<Wrestler> current;
+        if (!read_library(current, message)) {
+            return false;
+        }
+        if (const auto existing = std::ranges::find(current, wrestler.id, &Wrestler::id); existing != current.end()) {
+            const bool same_source = wrestler.source && existing->source && existing->source->same_wrestler(*wrestler.source);
+            const bool same_legacy_record = !wrestler.source && !existing->source &&
+                existing->appearance == wrestler.appearance && existing->moves == wrestler.moves && existing->name == wrestler.name;
+            if (same_source || same_legacy_record) {
+                message = existing->name + " is already ready. Press Play to use the custom roster.";
+                return true;
+            }
+            message = "A different wrestler is already installed with this ID.";
+            return false;
+        }
+        if (const auto* existing = find_source(current, wrestler)) {
+            message = existing->name + " is already ready. Press Play to use the custom roster.";
+            return true;
+        }
+        std::vector<Wrestler> assigned;
+        SavedReferences references;
+        bool changed = false;
+        if (!read_registry(assigned, references, message) || !merge_library(assigned, current, changed, message)) {
+            return false;
+        }
+        if (const auto* saved = find_source(assigned, wrestler)) {
+            // A hidden wrestler keeps its original destination ID and data when it is restored.
+            wrestler = *saved;
+            contents = encode_manifest(wrestler).dump(2) + '\n';
+        }
+        current.push_back(wrestler);
+        std::vector<RosterPage> pages;
+        if (!merge_library(assigned, std::span(current).last(1), changed, message) ||
+            !plan_pages(assigned, current, pages, message)) {
+            return false;
+        }
+
+        const auto folder = library_path() / wrestler.id;
+        std::error_code ec;
+        std::filesystem::create_directories(folder.parent_path(), ec);
+        if (ec || !std::filesystem::create_directory(folder, ec)) {
+            message = ec ? "The wrestler folder could not be created." : "A wrestler with this ID already has a folder.";
+            return false;
+        }
+
+        const auto pending = folder / "wrestler.tmp";
+        std::ofstream output(pending, std::ios::binary);
+        output.write(contents.data(), contents.size());
+        output.close();
+        if (output) {
+            std::filesystem::rename(pending, folder / "wrestler.json", ec);
+        }
+        if (!output || ec) {
+            std::filesystem::remove(pending, ec);
+            std::filesystem::remove(folder, ec);
+            message = "The wrestler could not be saved in the custom roster folder.";
+            return false;
+        }
+        message = wrestler.name + " is ready. Press Play to use the custom roster.";
+        fprintf(stderr, "[roster] installed %s\n", wrestler.id.c_str());
+        return true;
+    }
 }
 
 bool custom_roster::install(const std::filesystem::path& manifest, std::string& message) {
@@ -629,67 +712,30 @@ bool custom_roster::install(const std::filesystem::path& manifest, std::string& 
         log_rejected(manifest, message);
         return false;
     }
-    std::vector<Wrestler> current;
-    if (!read_library(current, message)) {
-        return false;
-    }
-    if (const auto existing = std::ranges::find(current, wrestler.id, &Wrestler::id); existing != current.end()) {
-        const bool same_source = wrestler.source && existing->source && existing->source->same_wrestler(*wrestler.source);
-        const bool same_legacy_record = !wrestler.source && !existing->source &&
-            existing->appearance == wrestler.appearance && existing->moves == wrestler.moves && existing->name == wrestler.name;
-        if (same_source || same_legacy_record) {
-            message = existing->name + " is already ready. Press Play to use the custom roster.";
-            return true;
-        }
-        message = "A different wrestler is already installed with this ID.";
-        return false;
-    }
-    if (const auto* existing = find_source(current, wrestler)) {
-        message = existing->name + " is already ready. Press Play to use the custom roster.";
-        return true;
-    }
-    std::vector<Wrestler> assigned;
-    SavedReferences references;
-    bool changed = false;
-    if (!read_registry(assigned, references, message) || !merge_library(assigned, current, changed, message)) {
-        return false;
-    }
-    if (const auto* saved = find_source(assigned, wrestler)) {
-        // A hidden wrestler keeps its original destination ID and data when it is restored.
-        wrestler = *saved;
-        contents = encode_manifest(wrestler).dump(2) + '\n';
-    }
-    current.push_back(wrestler);
-    std::vector<RosterPage> pages;
-    if (!merge_library(assigned, std::span(current).last(1), changed, message) ||
-        !plan_pages(assigned, current, pages, message)) {
+    return install_wrestler(std::move(wrestler), std::move(contents), message);
+}
+
+bool custom_roster::install(std::string_view manifest, const ImportProfile& profile, std::string& message) {
+    auto json = nlohmann::json::parse(manifest, nullptr, false);
+    Wrestler wrestler;
+    if (!decode_manifest(json, wrestler, message)) {
         return false;
     }
 
-    const auto folder = library_path() / wrestler.id;
-    std::error_code ec;
-    std::filesystem::create_directories(folder.parent_path(), ec);
-    if (ec || !std::filesystem::create_directory(folder, ec)) {
-        message = ec ? "The wrestler folder could not be created." : "A wrestler with this ID already has a folder.";
+    // Join verified source metadata to an explicitly supplied profile. The profile's
+    // playable name, appearance parts and moves remain those selected by its author.
+    json["format"] = import_format;
+    json["id"] = profile.destination_id;
+    json["category"] = profile.category;
+    json["asset_source"] = asset_format;
+    json["source"] = {{"game", profile.game}, {"revision", profile.revision},
+        {"wrestler_id", profile.source_id}, {"conversion_version", 1u}};
+    if (!decode_manifest(json, wrestler, message)) {
         return false;
     }
-
-    const auto pending = folder / "wrestler.tmp";
-    std::ofstream output(pending, std::ios::binary);
-    output.write(contents.data(), contents.size());
-    output.close();
-    if (output) {
-        std::filesystem::rename(pending, folder / "wrestler.json", ec);
-    }
-    if (!output || ec) {
-        std::filesystem::remove(pending, ec);
-        std::filesystem::remove(folder, ec);
-        message = "The wrestler could not be saved in the custom roster folder.";
-        return false;
-    }
-    message = wrestler.name + " is ready. Press Play to use the custom roster.";
-    fprintf(stderr, "[roster] installed %s\n", wrestler.id.c_str());
-    return true;
+    set_profile_size(wrestler, profile);
+    auto converted = encode_manifest(wrestler).dump(2) + '\n';
+    return install_wrestler(std::move(wrestler), std::move(converted), message);
 }
 
 custom_roster::Preparation custom_roster::prepare(std::string& message) {

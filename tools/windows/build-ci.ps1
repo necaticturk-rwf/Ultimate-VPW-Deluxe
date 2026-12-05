@@ -12,15 +12,19 @@ function Test-WrestlerRegistry([string]$Stage) {
         'vendor/N64ModernRuntime/librecomp/include', 'vendor/N64ModernRuntime/librecomp/include/librecomp',
         'vendor/N64ModernRuntime/ultramodern/include', 'vendor/N64ModernRuntime/thirdparty/concurrentqueue'
     ) | ForEach-Object { "/I$(Join-Path $root $_)" }
-    $sources = @('src/game/custom_roster.cpp', 'tools/windows/roster-tests.cpp',
+    $sources = @('src/game/custom_roster.cpp', 'src/game/wrestler_import.cpp', 'tools/windows/roster-tests.cpp',
         'vendor/N64ModernRuntime/librecomp/src/files.cpp') | ForEach-Object { Join-Path $root $_ }
     $testWork = New-Item -ItemType Directory -Path (Join-Path $Stage 'roster-tests')
     $profile = Join-Path $testWork.FullName 'profile'
     Push-Location $testWork.FullName
     try {
-        clang-cl /nologo /EHsc /std:c++20 /DNOMINMAX @includes @sources /Fe:roster-tests.exe
+        clang-cl /nologo /EHsc /std:c++20 /DNOMINMAX @includes @sources /Fe:roster-tests.exe /link bcrypt.lib
         & ./roster-tests.exe setup $profile (Join-Path $root 'examples/wrestlers/iron-kite/wrestler.json')
         & ./roster-tests.exe restore $profile
+        if ($env:VPW_WM2000_TEST_ROM) {
+            & ./roster-tests.exe rom (Join-Path $testWork.FullName 'rom-profile') `
+                (Join-Path $root 'examples/wrestlers/iron-kite/wrestler.json') $env:VPW_WM2000_TEST_ROM
+        }
     } finally {
         Pop-Location
     }

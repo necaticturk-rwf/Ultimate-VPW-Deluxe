@@ -3,7 +3,7 @@ name: Windows x64 portable
 on:
   push:
     # The private ROM repository calls this workflow for the roster previews.
-    branches: ['**', '!codex/expandable-roster', '!codex/full-roster-integration', '!codex/wrestler-import-foundation']
+    branches: ['**', '!codex/expandable-roster', '!codex/full-roster-integration', '!codex/wrestler-import-foundation', '!codex/universal-wrestler-importer']
     paths:
       - '.github/workflows/windows-x64.yml'
       - 'CMakeLists.txt'
@@ -57,6 +57,18 @@ jobs:
           GH_TOKEN: ${{ inputs.source_sha && github.token || secrets.VPW64DELUXE_ROM_TOKEN }}
           GH_PROMPT_DISABLED: '1'
         run: python -B tools/windows/fetch-rom.py rom/vpw64deluxe.z64
+
+      - name: Read the private WM2000 roster test input
+        if: env.BUILD_PACKAGE == 'true' && inputs.source_sha != ''
+        env:
+          VPW64DELUXE_ROM_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: '1'
+        run: |
+          $sourceRom = Join-Path $env:RUNNER_TEMP 'wm2000-roster-input.z64'
+          python -B tools/windows/fetch-rom.py --wm2000 $sourceRom
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "VPW_WM2000_TEST_ROM=$sourceRom" >> $env:GITHUB_ENV
 
       - name: Fetch pinned engines
         shell: bash
@@ -129,3 +141,7 @@ jobs:
           name: Windows-x64-launch-evidence
           path: work/windows-smoke-evidence/
           if-no-files-found: warn
+
+      - name: Remove the local roster test input
+        if: ${{ always() && env.VPW_WM2000_TEST_ROM != '' }}
+        run: Remove-Item -LiteralPath $env:VPW_WM2000_TEST_ROM -Force -ErrorAction SilentlyContinue

@@ -1,6 +1,9 @@
 #include "custom_roster.h"
 #include "roster_hooks.h"
+#include "wrestler_import.h"
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -182,6 +185,82 @@ namespace {
         require(vpw64dx_roster_lookup(&ctx, VPW_ROSTER_MOVES_ID4) && MEM_H(0, ctx.r2) == 43,
             "The same ID did not restore its edit after restart.");
     }
+
+    void test_rom_import(const fs::path& iron_kite_path, const fs::path& source_rom) {
+        using namespace wrestler_import;
+        require(fs::create_directories(config_path), "Expected a fresh ROM import test directory.");
+        std::string message;
+        const auto actual = read_rom(source_rom, message);
+        require(actual.has_value() && actual->entries.size() == 75, "The selected ROM did not return its 75 named entries. " + message);
+        const auto actual_entry = std::ranges::find(actual->entries, 2, &Entry::id);
+        require(actual_entry != actual->entries.end() && !actual_entry->name.empty() && actual_entry->compact_id == 2 &&
+            actual_entry->height_cm == 196 && actual_entry->weight_lb == 275 && actual_entry->attire_count == 4,
+            "The verified roster record did not resolve its dimensions and references.");
+
+        const auto changed_rom = config_path / "changed.z64";
+        fs::copy_file(source_rom, changed_rom);
+        {
+            std::fstream file(changed_rom, std::ios::binary | std::ios::in | std::ios::out);
+            file.seekg(-1, std::ios::end);
+            const auto last = file.get();
+            file.seekp(-1, std::ios::end);
+            file.put(static_cast<char>(last ^ 1));
+            require(last != EOF && bool(file), "The checksum rejection fixture could not be written.");
+        }
+        require(!read_rom(changed_rom, message) && message.find("SHA-1") != std::string::npos, "A changed ROM passed identity verification.");
+        fs::remove(changed_rom);
+
+        // The importer uses synthetic source measurements and an original appearance and moves fixture.
+        Roster roster{"wm2000", "ntsc-u-0", "WM2000", {
+            {0x1234, 1, "Source row A", 183, 220, 0, 0, 0},
+            {0x1235, 2, "Source row B", {}, 125, 0, 0, 0},
+            {0x1236, 3, "Source row C", {}, {}, 0, 0, 0},
+        }};
+        const auto iron_kite = read_json(iron_kite_path);
+        require(install(iron_kite, message), "The original fixture could not be installed.");
+        const std::array<uint16_t, 1> individual{0x1234};
+        const auto one = import_profiles(roster, individual, iron_kite_path, message);
+        require(one && one->ready == 1 && one->rejected == 0, "The single-profile conversion failed. " + message);
+        const auto library = config_path / "wrestlers";
+        const auto first_profile = library / "caw-wm2000-1234/wrestler.json";
+        const auto converted = read_json(first_profile);
+        const auto& appearance = converted["appearance"].get_ref<const std::string&>();
+        const auto fields = std::stoul(appearance.substr(0, 2), nullptr, 16) | (std::stoul(appearance.substr(2, 2), nullptr, 16) << 8);
+        require((fields & 0x7F) == 33 && ((fields >> 7) & 0xFF) == 30, "Height or converted weight was packed incorrectly.");
+        require(converted["category"] == "WM2000" && converted["source"]["wrestler_id"] == "1234" &&
+            converted["name"] == iron_kite["name"] && converted["moves"] == iron_kite["moves"] &&
+            appearance.substr(4, 418) == iron_kite["appearance"].get_ref<const std::string&>().substr(4, 418),
+            "The import did not preserve the supplied design or stable source identity.");
+
+        const auto batch_path = config_path / "original-profiles.json";
+        auto batch = Json{{"format", "vpw64deluxe-rom-profiles-1"},
+            {"profiles", Json::array({{{"source_id", "1234"}, {"profile", iron_kite}},
+                {{"source_id", "1235"}, {"profile", iron_kite}}})}};
+        std::ofstream(batch_path) << batch.dump();
+        const std::array<uint16_t, 3> all{0x1234, 0x1235, 0x1236};
+        const auto group = import_profiles(roster, all, batch_path, message);
+        require(group && group->ready == 2 && group->missing_profiles == 1 && group->rejected == 0 &&
+            read_json(first_profile) == converted, "Batch import miscounted, duplicated or changed the first import.");
+        require(read_json(library / "caw-wm2000-1235/wrestler.json")["appearance"] == iron_kite["appearance"],
+            "An unspecified or unrepresentable measurement replaced the supplied value.");
+        batch["profiles"].push_back(batch["profiles"][0]);
+        std::ofstream(batch_path) << batch.dump();
+        require(!import_profiles(roster, all, batch_path, message), "A duplicate source mapping was accepted.");
+        batch["profiles"][2] = {{"source_id", "1236"}, {"profile", iron_kite}};
+        batch["profiles"][2]["profile"]["moves"] = "00";
+        std::ofstream(batch_path) << batch.dump();
+        const auto invalid = import_profiles(roster, all, batch_path, message);
+        require(invalid && invalid->ready == 2 && invalid->rejected == 1 && !fs::exists(library / "caw-wm2000-1236"),
+            "A damaged profile was registered as playable.");
+
+        prepare();
+        std::vector<uint8_t> memory(8 * 1024 * 1024);
+        recomp_context ctx{};
+        vpw64dx_init_roster(memory.data(), &ctx);
+        require(group_label(memory.data(), 17) == "CUSTOM 1" && group_label(memory.data(), 18) == "WM2000" &&
+            group_member(17, 0) == iron_kite_id && group_member(18, 0) == 0x0E02 && group_member(18, 1) == 0x0E03,
+            "The converted profiles did not join the native roster with independent slots.");
+    }
 }
 
 std::filesystem::path recomp::get_config_path() { return config_path; }
@@ -198,10 +277,12 @@ extern "C" void func_80007004(uint8_t*, recomp_context*) {}
 
 int main(int argc, char** argv) {
     try {
-        require(argc == 3 || argc == 4, "Use roster-tests <setup|restore> <profile> [Iron Kite manifest].");
+        require(argc >= 3, "Use roster-tests <setup|restore|rom> <profile> [Iron Kite manifest] [WM2000 ROM].");
         config_path = argv[2];
         if (std::string_view(argv[1]) == "setup" && argc == 4) {
             setup(argv[3]);
+        } else if (std::string_view(argv[1]) == "rom" && argc == 5) {
+            test_rom_import(argv[3], argv[4]);
         } else {
             require(std::string_view(argv[1]) == "restore" && argc == 3, "Unknown roster test stage.");
             restore();

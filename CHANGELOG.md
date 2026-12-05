@@ -1,5 +1,11 @@
 # Changelog
 
+## Universal wrestler importer preview
+
+- Added a native WM2000 NTSC-U roster browser with single, multiple and Select All selection.
+- Import Selected combines compatible source dimensions with supplied Deluxe profiles, in single or batch mode. Imported profiles use independent IDs in the WM2000 category.
+- The importer reports unmatched selections, rejected profiles and repeated imports through the existing roster registry.
+
 ## Wrestler import foundation
 
 - Added version 2 manifests with named roster categories and stable source identities for original Deluxe profiles.

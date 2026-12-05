@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)][string]$Rom,
     [Parameter(Mandatory)][string]$Evidence,
     [string]$BaselineSave,
+    [string]$SourceRom = $env:VPW_WM2000_TEST_ROM,
     [switch]$CustomRoster,
     [ValidateSet('Tag', 'ThreeWay', 'BattleRoyal', 'Elimination', 'League', 'Tournament', 'Watch', 'ExtraPage', 'Random')]
     [string]$RosterSelection
@@ -74,7 +75,8 @@ function Save-Screen([string]$Name) {
         if ($Name -notin '04-title', '05-main-menu', '07-wrestler-select', '07-iron-kite-select',
                          '08-match-setup', '09-ring', '10-iron-kite-match', 'edit-iron-kite-fields',
                          'edit-iron-kite-height', 'mode-menu', 'mode-iron-kite-second-position',
-                         'mode-iron-kite-in-ring', 'mode-custom-2', 'mode-random-custom', 'failure') {
+                         'mode-iron-kite-in-ring', 'mode-custom-2', 'mode-random-custom',
+                         'wm2000-source-roster', 'wm2000-imported-profiles', 'failure') {
             return
         }
         $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
@@ -189,33 +191,42 @@ function Test-RosterEditor {
     Press-GameKey 0x44 6 130 # Move to the temporary named category.
     $category = Get-RosterCursor -Mode 1
     if ($category.Group -ne 18) { throw 'Edit Mode did not advance to the named roster category.' }
-    Wait-GameLog '\[roster\] selector opened GUEST'
+    $categoryLabel = if ($SourceRom) { 'WM2000' } else { 'GUEST' }
+    Wait-GameLog "\[roster\] selector opened $categoryLabel"
     Save-Screen 'edit-named-category'
-    Write-CheckNotice 'Windows named roster' 'The native Edit Mode selector opened the GUEST category after Custom 1.'
-    Select-IronKiteForEdit
+    Write-CheckNotice 'Windows named roster' "The native Edit Mode selector opened the $categoryLabel category after Custom 1."
+    if ($SourceRom) {
+        for ($step = 0; $step -lt 4 -and $category.Id -ne $testId; ++$step) {
+            Press-GameKey 0x53 5 130
+            $category = Get-RosterCursor -Mode 1
+        }
+        if ($category.Id -ne $testId) { throw 'Edit Mode did not expose the imported wrestler.' }
+    } else {
+        Select-IronKiteForEdit
+    }
     Save-Screen 'edit-iron-kite'
     Press-GameKey 0x20 16
-    Wait-GameLog '\[roster\] opened editor for caw-iron-kite \(ID 0E01, height 190 cm\)'
+    Wait-GameLog "\[roster\] opened editor for $testProfile \(ID $testId, height $startHeight cm\)"
     Save-Screen 'edit-iron-kite-fields'
     Press-GameKey 0x20 15 # Profile.
     Press-GameKey 0x53 4 130 # Short Name.
     Press-GameKey 0x53 4 130 # Height.
     Press-GameKey 0x20 9
-    Press-GameKey 0x53 4 130 # 190 cm to 191 cm.
+    Press-GameKey 0x53 4 130 # Add one centimetre.
     Save-Screen 'edit-iron-kite-height'
     Press-GameKey 0x20 11 # Apply the slider.
     Press-GameKey 0x0D 4 # Focus Accept on Profile.
     Press-GameKey 0x20 16
     Press-GameKey 0x0D 4 # Focus Accept on the character editor.
     Press-GameKey 0x20 14
-    Wait-GameLog '\[roster\] saved edit for caw-iron-kite \(ID 0E01, height 191 cm\)'
+    Wait-GameLog "\[roster\] saved edit for $testProfile \(ID $testId, height $editedHeight cm\)"
     $registry = Get-Content -LiteralPath $registryFile -Raw | ConvertFrom-Json
-    $slot = $registry.slots[0]
+    $slot = $registry.slots | Where-Object id -eq $testProfile
     # Four 62-byte attires precede the native profile and moves. Height is relative to 150 cm.
-    if ($slot.id -ne 'caw-iron-kite' -or $slot.edit.Length -ne 880 -or $slot.edit.Substring(496, 4) -ne '0029') {
-        throw 'The registry did not record the edited height for Iron Kite.'
+    if (!$slot -or $slot.edit.Length -ne 880 -or $slot.edit.Substring(496, 4) -ne ('{0:x4}' -f ($editedHeight - 150))) {
+        throw "The registry did not record the edited height for $testProfile."
     }
-    Write-CheckNotice 'Windows Edit Mode' 'Iron Kite appeared in Custom 1 and the native Profile editor saved the height change from 190 to 191 cm.'
+    Write-CheckNotice 'Windows Edit Mode' "The native Profile editor saved the height of $testProfile from $startHeight to $editedHeight cm."
     Press-GameKey 0xA0 16 # Leave the wrestler selector.
     foreach ($step in 1..3) { Press-GameKey 0x57 4 130 } # Return to Exhibition.
 }
@@ -371,6 +382,10 @@ function Test-AdditionalRosterSelection {
 function Select-LauncherFile([string]$Path, [double]$ButtonX) {
     if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
     [VpwSmokeInput]::Click($gameWindow, $ButtonX, 0.95)
+    Enter-LauncherFile $Path
+}
+
+function Enter-LauncherFile([string]$Path) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 15 -and !$game.HasExited) {
         if ([VpwSmokeInput]::SetDialogPath($game.Id, $Path)) { return }
@@ -379,8 +394,44 @@ function Select-LauncherFile([string]$Path, [double]$ButtonX) {
     throw 'The Windows Open dialog and its filename field did not appear.'
 }
 
+function Test-SourceImporter {
+    # The launcher starts focused on Play. Two Left inputs reach Import Wrestlers.
+    Press-GameKey 0x25 1 130
+    Press-GameKey 0x25 1 130
+    Press-GameKey 0x0D 1 130
+    Wait-GameLog '\[import\] launcher page opened' 6
+    Press-GameKey 0x0D 1 130
+    Enter-LauncherFile $SourceRom
+    Wait-GameLog '\[import\] WM2000 NTSC-U revision 0 verified; 75 source entries'
+    Start-Sleep -Seconds 2
+    Save-Screen 'wm2000-source-roster'
+
+    # Left from the ROM button reaches Back. Down reaches Select All.
+    Press-GameKey 0x25 1 130
+    Press-GameKey 0x28 1 130
+    Press-GameKey 0x0D 1 130
+    Press-GameKey 0x0D 1 130
+    Enter-LauncherFile $sourceProfiles
+    Wait-GameLog '\[import\] 2 ready, 73 missing profiles, 0 rejected'
+    Save-Screen 'wm2000-imported-profiles'
+    Write-CheckNotice 'Windows WM2000 importer' 'The native file picker loaded 75 source entries. Select All matched two original profiles and reported 73 unmatched entries.'
+    Press-GameKey 0x26 1 130
+    Press-GameKey 0x25 1 130
+    Press-GameKey 0x0D 1 130
+    Wait-GameLog '\[import\] launcher page closed' 6
+}
+
 $Archive = (Resolve-Path -LiteralPath $Archive).Path
 $Rom = (Resolve-Path -LiteralPath $Rom).Path
+if ($CustomRoster -and !$RosterSelection -and $SourceRom) {
+    $SourceRom = (Resolve-Path -LiteralPath $SourceRom).Path
+} else {
+    $SourceRom = $null
+}
+$testProfile = if ($SourceRom) { 'caw-wm2000-0002' } else { 'caw-iron-kite' }
+$testId = if ($SourceRom) { '0E02' } else { '0E01' }
+$startHeight = if ($SourceRom) { 196 } else { 190 }
+$editedHeight = $startHeight + 1
 $Evidence = (New-Item -ItemType Directory -Path $Evidence -Force).FullName
 $temp = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ('vpw-smoke-' + [guid]::NewGuid().ToString('N')))).FullName
 $package = Join-Path $temp 'Ultimate-VPW-Deluxe-Windows-x64'
@@ -528,9 +579,10 @@ public static class VpwSmokeInput {
 
     public static void HoldKey(byte key, int milliseconds) {
         byte scan = (byte)MapVirtualKey(key, 0);
-        keybd_event(key, scan, 0, UIntPtr.Zero);
+        uint flags = key >= 0x25 && key <= 0x28 ? 1u : 0u;
+        keybd_event(key, scan, flags, UIntPtr.Zero);
         Thread.Sleep(milliseconds);
-        keybd_event(key, scan, 2, UIntPtr.Zero);
+        keybd_event(key, scan, flags | 2, UIntPtr.Zero);
     }
 
     public static void Click(IntPtr window, double x, double y) {
@@ -577,7 +629,14 @@ if ($CustomRoster) {
     if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash) {
         throw 'The ZIP did not install the Iron Kite example in the portable roster library.'
     }
-    if (!$RosterSelection) {
+    if ($SourceRom) {
+        $profile = Get-Content -LiteralPath $example -Raw | ConvertFrom-Json -AsHashtable
+        $sourceProfiles = Join-Path $romFolder 'original profiles.json'
+        @{
+            format = 'vpw64deluxe-rom-profiles-1'
+            profiles = @(@{ source_id = '0002'; profile = $profile }, @{ source_id = '0003'; profile = $profile })
+        } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $sourceProfiles
+    } elseif (!$RosterSelection) {
         # The packaged roster is read first. Use an original manifest copy for the named page check.
         $profile = Get-Content -LiteralPath $example -Raw | ConvertFrom-Json -AsHashtable
         $profile.format = 'vpw64deluxe-caw-2'
@@ -634,6 +693,7 @@ try {
     [void][VpwSmokeInput]::ShowWindow($gameWindow, 3) # Maximize on the runner's desktop.
     Start-Sleep -Seconds 4
     Save-Screen '01-launcher'
+    if ($SourceRom) { Test-SourceImporter }
     if ($useStoredRom) {
         if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
         $buttonX = if ($CustomRoster) { 0.92 } else { 0.76 }
@@ -688,6 +748,14 @@ try {
         Wait-GameLog '\[roster\] selector opened Custom 1'
         Save-Screen '07-iron-kite-select'
         Write-CheckNotice 'Windows default roster' 'Play opened the bundled Iron Kite slot in Custom 1 from an existing ROM without an import or a group navigation step.'
+        if ($SourceRom) {
+            Press-GameKey 0x44 6 130
+            $cursor = Get-RosterCursor
+            if ($cursor.Group -ne 18 -or $cursor.Id -ne $testId) {
+                throw 'The match selector did not offer the imported WM2000 profile.'
+            }
+            Save-Screen 'wm2000-match-selection'
+        }
     }
     $confirmations = if ($CustomRoster) { 5 } else { 7 }
     foreach ($press in 1..$confirmations) {
@@ -698,8 +766,8 @@ try {
     Save-Screen '08-match-setup'
     Press-GameKey 0x20 12
     if ($CustomRoster) {
-        Wait-GameLog '\[roster\] match setup caw-iron-kite \(ID 0E01, attire [1-4]\)'
-        Wait-GameLog '\[roster\] match player 1: caw-iron-kite \(ID 0E01\)'
+        Wait-GameLog "\[roster\] match setup $testProfile \(ID $testId, attire [1-4]\)"
+        Wait-GameLog "\[roster\] match player 1: $testProfile \(ID $testId\)"
         Save-Screen '09-entrance'
         # Read the actual fighter state after the match starts and during movement and attacks.
         $actions = [Collections.Generic.HashSet[int]]::new()
@@ -707,17 +775,17 @@ try {
         do {
             Press-GameKey 0x44 2 1200 # Move toward the opponent.
             Press-GameKey 0xA0 2 # Strike.
-            foreach ($action in Read-MatchSamples) { [void]$actions.Add($action) }
+            foreach ($action in Read-MatchSamples -ExpectedId ([Convert]::ToUInt16($testId, 16))) { [void]$actions.Add($action) }
         } until ($deadline.Elapsed.TotalSeconds -ge 132 -or $actions.Count -ge 2)
         if ($actions.Count -lt 2) {
             $sampleLog = Join-Path $Evidence 'ring-state.txt'
             if (Test-Path -LiteralPath $sampleLog) {
                 Write-CheckNotice 'Last ring states' ((Get-Content -LiteralPath $sampleLog -Tail 12) -join "`n")
             }
-            throw 'The ring state did not show Iron Kite performing distinct actions.'
+            throw "The ring state did not show $testProfile performing distinct actions."
         }
         $codes = ($actions | Sort-Object | ForEach-Object { '0x{0:X4}' -f $_ }) -join ', '
-        Write-CheckNotice 'Windows ring state' "Iron Kite (ID 0E01) performed native actions $codes."
+        Write-CheckNotice 'Windows ring state' "$testProfile (ID $testId) performed native actions $codes."
         Save-Screen '09-ring'
         Press-GameKey 0x20 4 # Grapple.
         Press-GameKey 0xA0 4 # Follow-up attack.
@@ -775,9 +843,9 @@ try {
         [void][VpwSmokeInput]::ShowWindow($game.MainWindowHandle, 3)
         Start-Sleep -Seconds 4
         [VpwSmokeInput]::Click($game.MainWindowHandle, 0.92, 0.95)
-        Wait-GameLog '\[roster\] restored edit for caw-iron-kite \(ID 0E01, height 191 cm\)' 35
+        Wait-GameLog "\[roster\] restored edit for $testProfile \(ID $testId, height $editedHeight cm\)" 35
         if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'The restarted game did not exit cleanly.' }
-        Write-CheckNotice 'Windows roster restart' 'The game loaded the edited 191 cm profile from the same permanent ID after restarting.'
+        Write-CheckNotice 'Windows roster restart' "The game loaded the edited $editedHeight cm profile from ID $testId after restarting."
     } else {
         if ($log -match '\[roster\] (prepared |caw-iron-kite loaded)') {
             throw 'The Standard Roster button started a custom roster.'
@@ -799,7 +867,7 @@ try {
     }
     if (Test-Path -LiteralPath $debugLog) {
         Copy-Item -LiteralPath $debugLog -Destination $Evidence
-        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|Device Name:|unhandled exception|\[wcw\]   access|^  #[ 0-9]+  |WCW_QUIT_AFTER|game threads stopped' |
+        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|\[import\]|Device Name:|unhandled exception|\[wcw\]   access|^  #[ 0-9]+  |WCW_QUIT_AFTER|game threads stopped' |
             Select-Object -Last 35 -ExpandProperty Line
         Write-CheckNotice 'Windows launch log' ($markers -join "`n")
     }

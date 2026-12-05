@@ -10,8 +10,8 @@ to parts supplied by the Deluxe ROM.
    D-pad Left and Right (`A` and `D` on the keyboard) also move between groups. The first normal
    match selector opens on **CUSTOM 1** when custom wrestlers are installed.
 
-Iron Kite is installed in `wrestlers/caw-iron-kite/` in the ZIP. Use **Import Wrestler** to add
-another compatible manifest. The launcher copies it to `wrestlers/<id>/wrestler.json` beside
+Iron Kite is installed in `wrestlers/caw-iron-kite/` in the ZIP. Use **Import Wrestlers** and
+**Import Manifest** to add another compatible manifest. The launcher copies it to `wrestlers/<id>/wrestler.json` beside
 the EXE on a portable installation. The selector adds pages of up to eight wrestlers as the
 library grows. To hide a wrestler, close the game and move its manifest folder outside `wrestlers`.
 The registry keeps the wrestler's ID and records so saved events and results can still resolve it.
@@ -44,7 +44,7 @@ wrestlers. Add these fields to a version 2 profile.
 | `source.game`, `source.revision`, `source.wrestler_id` | The three stable source keys. Each uses up to 48 lowercase ASCII letters, digits, periods or hyphens. |
 | `source.conversion_version` | Positive integer identifying the tool that produced the Deluxe records. |
 
-Import the manifest from **Import Wrestler** and use **Play**. The category shows up on the
+Import the manifest from **Import Wrestlers** and **Import Manifest**, then use **Play**. The category shows up on the
 native promotion picker after the CUSTOM pages. Each category uses eight entries per page and
 shares the engine's 15-page capacity. The first page shows the category name and later pages use
 a number suffix.
@@ -57,12 +57,37 @@ registry retains its edits. The first source-tagged profile upgrades the registr
 registry. The new version reads existing `vpw64deluxe-roster-1` files and keeps the same Deluxe
 save path and assigned wrestler IDs.
 
+## Importing from the WM2000 roster
+
+1. Open **Import Wrestlers**, choose **Choose WM2000 ROM**, and select the 32 MiB big-endian
+   `NWXE` NTSC-U retail ROM with header revision 0.
+2. Select one or more source entries. **Select All** selects the full source roster. Each row
+   shows the four-digit source ID, name and measurements when available.
+3. Choose **Import Selected** and open a compatible Deluxe profile for one row, or a profile
+   batch for multiple rows. Use profiles you are authorized to use.
+4. Choose **Back** and **Play**. Open the **WM2000** category in the native wrestler selector
+   or Edit Mode. The launcher reports entries that are ready, missing a profile or rejected.
+
+The importer converts compatible height and weight into the Deluxe profile. Unspecified and
+unrepresentable measurements use the corresponding values in the supplied profile. The supplied
+profile determines the in-game name, appearances, attires, moves and AI. Source moves and
+parameters file IDs and attire pointers are read as metadata. Automatic mapping of WM2000 models,
+textures, palettes, moves, animations, finishers, AI and portraits is unsupported. The portable
+ZIP contains the importer and the existing original Iron Kite example. It reads the source ROM
+on demand and stores installed Deluxe profiles in the roster library.
+
+A batch is a JSON object with `format` set to `vpw64deluxe-rom-profiles-1` and a `profiles` array.
+Each element has a `source_id` string with four hex digits and a `profile` object containing a
+complete version 1 or version 2 Deluxe manifest. A source ID can appear once per batch. Repeat
+imports keep the assigned roster ID and any saved Edit Mode changes. `debug.log` records individual
+rejections and whether source dimensions were available.
+
 ### WM2000 source verification
 
 The private `wm2000-v1` release was verified as the 33,554,432-byte big-endian `NWXE` NTSC-U
 retail image with header revision 0. Its SHA-1 is
-`442d417a52ed672ca1a47e7261a5414debb1e27a`. The build-side verifier checks the header, size and
-checksum. The runtime import form accepts Deluxe-native records for original wrestlers.
+`442d417a52ed672ca1a47e7261a5414debb1e27a`. The build-side verifier and native importer check the
+header, size and checksum.
 [Checksum reference](https://github.com/libretro/libretro-database/blob/c6f7d24ccfaa0c5b39014ba2bce9fb67ef3ae7e7/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat)
 
 Ultimate No Mercy documents separate source import and per-wrestler processing. VPW Studio

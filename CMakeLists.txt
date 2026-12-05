@@ -134,6 +134,7 @@ set(SOURCES
     ${CMAKE_SOURCE_DIR}/src/main/register_overlays.cpp
     ${CMAKE_SOURCE_DIR}/src/game/recomp_api.cpp
     ${CMAKE_SOURCE_DIR}/src/game/custom_roster.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/wrestler_import.cpp
     ${CMAKE_SOURCE_DIR}/src/main/launcher.cpp
     ${CMAKE_SOURCE_DIR}/src/game/raytracing.cpp
     ${CMAKE_SOURCE_DIR}/src/ra/ra_client.cpp
@@ -169,7 +170,7 @@ target_include_directories(VPW64Deluxe PRIVATE
 if (WIN32)
     target_include_directories(VPW64Deluxe PRIVATE ${sdl2_SOURCE_DIR}/include)
     target_link_directories(VPW64Deluxe PRIVATE ${sdl2_SOURCE_DIR}/lib/x64)
-    target_link_libraries(VPW64Deluxe PRIVATE SDL2 Winmm.lib winhttp.lib)
+    target_link_libraries(VPW64Deluxe PRIVATE SDL2 Winmm.lib winhttp.lib bcrypt.lib)
     set_target_properties(VPW64Deluxe PROPERTIES
         LINK_FLAGS_DEBUG "/SUBSYSTEM:CONSOLE"
         LINK_FLAGS_RELEASE "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
