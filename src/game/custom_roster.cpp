@@ -314,7 +314,8 @@ namespace {
 
     bool decode_registry(std::ifstream& input, std::vector<Wrestler>& slots, SavedReferences& references) {
         const auto json = nlohmann::json::parse(input, nullptr, false);
-        if (!json.is_object() || !json.contains("format") || json["format"] != registry_format ||
+        if (!json.is_object() || !json.contains("format") || !json["format"].is_string() ||
+            json["format"].get_ref<const std::string&>() != registry_format ||
             !json.contains("slots") || !json["slots"].is_array() || json["slots"].size() > max_wrestlers) {
             return false;
         }

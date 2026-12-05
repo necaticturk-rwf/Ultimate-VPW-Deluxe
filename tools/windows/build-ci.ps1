@@ -70,6 +70,12 @@ try {
         return
     }
 
+    # Check the registry against the Windows standard library before regenerating game code.
+    clang-cl /nologo /Zs /EHsc /std:c++20 /DNOMINMAX `
+        /Iinclude /Ivendor/rt64/src/contrib /Ivendor/N64ModernRuntime/N64Recomp/include `
+        /Ivendor/N64ModernRuntime/librecomp/include /Ivendor/N64ModernRuntime/ultramodern/include `
+        /Ivendor/N64ModernRuntime/thirdparty/concurrentqueue src/game/custom_roster.cpp
+
     $rom = (Resolve-Path -LiteralPath 'rom/vpw64deluxe.z64').Path
     $expectedSHA1 = '2ad9eb023a93f74c4f77e313a8bd583cec0c53d9'
     if ((Get-FileHash -LiteralPath $rom -Algorithm SHA1).Hash -ne $expectedSHA1) {

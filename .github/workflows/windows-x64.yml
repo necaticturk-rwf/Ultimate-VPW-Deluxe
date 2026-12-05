@@ -76,8 +76,10 @@ jobs:
           try {
             ./tools/windows/build-ci.ps1 *>&1 | Tee-Object -FilePath $buildLog
           } catch {
-            $recent = Get-Content -LiteralPath $buildLog -Tail 25
-            $message = @($_.Exception.Message) + $recent -join [Environment]::NewLine
+            $errors = Get-Content -LiteralPath $buildLog |
+              Where-Object { $_ -match ': (fatal )?error:|^FAILED:|^CMake Error' } | Select-Object -First 8
+            $recent = Get-Content -LiteralPath $buildLog -Tail 12
+            $message = (@($_.Exception.Message) + $errors + $recent) -join [Environment]::NewLine
             $message = $message.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output "::error title=Windows build or package check failed::$message"
             exit 1

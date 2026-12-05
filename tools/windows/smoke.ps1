@@ -103,28 +103,54 @@ function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3, [int]$HoldMillisec
     Start-Sleep -Seconds $SettlingSeconds
 }
 
-function Get-RosterCursor {
-    $line = Select-String -LiteralPath $debugLog -Pattern '\[roster\] cursor screen=' | Select-Object -Last 1
-    if ($line.Line -match 'group=(\d+) row=(\d+) ID=([0-9A-F]{4})$') {
-        return @{ Group = [int]$Matches[1]; Row = [int]$Matches[2]; Id = $Matches[3] }
+function Get-RosterCursor([int]$Seconds = 20) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $file = Get-ChildItem -LiteralPath $package -Filter 'ram-*.bin' -File |
+            Where-Object Length -eq 8MB | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        if ($file) {
+            try { $ram = [IO.File]::ReadAllBytes($file.FullName) } catch [IO.IOException] { continue }
+            $screen = [BitConverter]::ToUInt16($ram, 0x3ED34 -bxor 2)
+            $mode = [BitConverter]::ToUInt32($ram, 0x179060)
+            if ($screen -eq 0x18 -and $mode -eq 1) {
+                # Read the active selector's cursor and tile ID in the native menu work area.
+                $menu = 0x176640 + $screen * 0x138
+                $group = [BitConverter]::ToUInt16($ram, 0x0A4168 -bxor 2)
+                $row = [BitConverter]::ToInt16($ram, ($menu + 4) -bxor 2)
+                $tiles = [BitConverter]::ToUInt32($ram, $menu + 0x14) -band 0x1FFFFFFF
+                if ($row -ge 0 -and $row -lt 12 -and $tiles -gt 0 -and $tiles -le 0x7FF000) {
+                    $id = [BitConverter]::ToUInt16($ram, ($tiles + $row * 0x88 + 0x62) -bxor 2)
+                    return @{ Group = $group; Row = $row; Id = ('{0:X4}' -f $id) }
+                }
+            }
+        }
+        if ($game.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+    } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
+    throw 'Edit Mode did not report a native wrestler selector cursor.'
+}
+
+function Select-IronKiteForEdit {
+    $cursor = Get-RosterCursor
+    for ($step = 0; $step -lt 17 -and $cursor.Group -ne 17; ++$step) {
+        Press-GameKey 0x41 6 # Scroll left through the available groups.
+        $cursor = Get-RosterCursor
     }
-    throw 'The native roster cursor did not report its current row.'
+    Wait-GameLog '\[roster\] selector opened Custom 1'
+    for ($step = 0; $step -lt 4 -and $cursor.Id -ne '0E01'; ++$step) {
+        Press-GameKey 0x53 5 # Move past the group header and Trade to the wrestler row.
+        $cursor = Get-RosterCursor
+    }
+    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') {
+        throw 'Edit Mode did not offer Iron Kite in the native wrestler selector.'
+    }
 }
 
 function Test-RosterEditor {
     foreach ($step in 1..3) { Press-GameKey 0x53 3 } # Move from Exhibition to Edit Mode.
     Press-GameKey 0x20 16
-    Wait-GameLog '\[roster\] cursor screen=' 25
     Save-Screen 'edit-native-roster'
-    if ((Get-RosterCursor).Group -ne 17) { Press-GameKey 0x41 10 } # Wrap from AJPW 1.
-    Wait-GameLog '\[roster\] selector opened Custom 1'
-    for ($step = 0; $step -lt 4 -and (Get-RosterCursor).Id -ne '0E01'; ++$step) {
-        Press-GameKey 0x53 4 # Move past the group header and Trade to the wrestler row.
-    }
-    $cursor = Get-RosterCursor
-    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') {
-        throw 'Edit Mode did not offer Iron Kite in the native wrestler selector.'
-    }
+    Select-IronKiteForEdit
     Save-Screen 'edit-iron-kite'
     Press-GameKey 0x20 16
     Wait-GameLog '\[roster\] opened editor for caw-iron-kite \(ID 0E01, height 190 cm\)'
@@ -365,7 +391,9 @@ if ($CustomRoster) {
 }
 
 $readSamples = [Collections.Generic.HashSet[string]]::new()
-$sampleTimes = if ($CustomRoster) { (81..151 | ForEach-Object { $_ * 4000 }) -join ',' } else { $null }
+$sampleTimes = if ($CustomRoster) {
+    ((18..45 + 81..151) | ForEach-Object { $_ * 4000 }) -join ','
+} else { $null }
 $quitAfter = if ($CustomRoster) { 585 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
