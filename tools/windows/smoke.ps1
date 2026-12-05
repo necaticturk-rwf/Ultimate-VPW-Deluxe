@@ -338,7 +338,7 @@ try {
         [VpwSmokeInput]::Click($gameWindow, 0.92, 0.95)
         Wait-GameLog '\[boot\] launcher requested game start \(custom roster\)'
     } else {
-        $standardButtonX = 0.69
+        $standardButtonX = 0.76
         Select-LauncherFile $invalidRom $standardButtonX
         Wait-GameLog '\[rom\] selection failed \(2\)'
         Start-Sleep -Seconds 2
