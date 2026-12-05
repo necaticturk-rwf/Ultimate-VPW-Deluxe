@@ -281,18 +281,26 @@ function Test-AdditionalRosterSelection {
         return
     }
 
-    Press-GameKey 0x44 8 130 # Select the first native group for the first participant.
-    $cursor = Get-RosterCursor
-    if ($cursor.Group -eq 17) { throw 'The group selector did not move to a native group.' }
-    $cursor = Confirm-RosterWrestler $cursor
-    if ($cursor.Count -ne 1) { throw 'The test did not stop after confirming the first fighter.' }
-    Press-GameKey 0x41 8 130 # Wrap back to the custom group for the second participant.
-    $cursor = Get-RosterCursor
-    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'The second position could not select Iron Kite.' }
-    Save-Screen 'mode-iron-kite-second-position'
-    $cursor = Confirm-RosterWrestler $cursor
-    if ($cursor.Selected[1] -ne 0x0E01) { throw 'The second position did not retain Iron Kite in the native lineup.' }
-    Write-CheckNotice "Windows $RosterSelection selection" 'The native lineup accepted a stock wrestler in the first position and Iron Kite (ID 0E01) in the second.'
+    if ($RosterSelection -eq 'Elimination') {
+        # The second red team member is a reserve for a later match. Put Iron Kite
+        # first in the red lineup to exercise the opening match.
+        $cursor = Confirm-RosterWrestler $cursor
+        if ($cursor.Selected[0] -ne 0x0E01) { throw 'The red lineup did not retain Iron Kite as its first wrestler.' }
+        Write-CheckNotice 'Windows Elimination selection' 'The native lineup accepted Iron Kite (ID 0E01) as the first red team wrestler.'
+    } else {
+        Press-GameKey 0x44 8 130 # Select the first native group for the first participant.
+        $cursor = Get-RosterCursor
+        if ($cursor.Group -eq 17) { throw 'The group selector did not move to a native group.' }
+        $cursor = Confirm-RosterWrestler $cursor
+        if ($cursor.Count -ne 1) { throw 'The test did not stop after confirming the first fighter.' }
+        Press-GameKey 0x41 8 130 # Wrap back to the custom group for the second participant.
+        $cursor = Get-RosterCursor
+        if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'The second position could not select Iron Kite.' }
+        Save-Screen 'mode-iron-kite-second-position'
+        $cursor = Confirm-RosterWrestler $cursor
+        if ($cursor.Selected[1] -ne 0x0E01) { throw 'The second position did not retain Iron Kite in the native lineup.' }
+        Write-CheckNotice "Windows $RosterSelection selection" 'The native lineup accepted a stock wrestler in the first position and Iron Kite (ID 0E01) in the second.'
+    }
 
     if ($RosterSelection -in 'League', 'Tournament') { return }
 
@@ -300,27 +308,32 @@ function Test-AdditionalRosterSelection {
         Press-GameKey 0x44 6 130 # Use a native group for each remaining position.
         $cursor = Confirm-RosterWrestler (Get-RosterCursor)
     }
-    $started = '\[roster\] match player ([2-4]): caw-iron-kite \(ID 0E01\)'
-    $ringAction = '\[roster\] ring action player [2-4]: caw-iron-kite'
+    $positions = if ($RosterSelection -eq 'Elimination') { '1' } else { '[2-4]' }
+    $ringAction = "\[roster\] ring action player ($positions): caw-iron-kite \(([0-9A-F]{4})\)"
     foreach ($key in 0x20, 0x0D, 0x20, 0x0D, 0x20, 0x20) {
         if (Select-String -LiteralPath $debugLog -Pattern $ringAction -Quiet) {
             break
         }
         Press-GameKey $key 9 130 # Confirm the lineup and accept the match card.
     }
-    Wait-GameLog $started 25
-    $match = Select-String -LiteralPath $debugLog -Pattern $started | Select-Object -Last 1
+    Wait-GameLog '\[roster\] match setup caw-iron-kite \(ID 0E01, attire [1-4]\)' 25
+    Wait-GameLog $ringAction 30
+    $match = Select-String -LiteralPath $debugLog -Pattern $ringAction | Select-Object -First 1
     $participant = [int]$match.Matches[0].Groups[1].Value
-    $actions = [Collections.Generic.HashSet[int]]::new()
+    $active = $false
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        foreach ($action in Read-MatchSamples -Participant $participant -CpuOnly:($RosterSelection -eq 'Watch')) {
-            [void]$actions.Add($action)
-        }
-        if ($actions.Count -ge 2 -or $game.HasExited) { break }
+        $samples = @(Read-MatchSamples -Participant $participant -CpuOnly:($RosterSelection -eq 'Watch'))
+        $active = $active -or $samples.Count -gt 0
+        # The four-second snapshots can keep sampling idle, especially for a waiting tag partner.
+        $actions = @(Select-String -LiteralPath $debugLog -Pattern $ringAction |
+            ForEach-Object { $_.Matches[0].Groups[2].Value } | Sort-Object -Unique)
+        if (($active -and $actions.Count -ge 2) -or $game.HasExited) { break }
         Start-Sleep -Seconds 4
     } while ($timer.Elapsed.TotalSeconds -lt 90)
-    if ($actions.Count -lt 2) { throw "Iron Kite did not perform two distinct native fighter actions in ring position $participant." }
+    if (!$active -or $actions.Count -lt 2) {
+        throw "Ring position $participant did not record an active Iron Kite and two distinct native fighter actions."
+    }
     Save-Screen 'mode-iron-kite-in-ring'
     Write-CheckNotice "Windows $RosterSelection ring" "Iron Kite performed distinct native fighter actions in ring position $participant."
 }
