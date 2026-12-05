@@ -141,12 +141,12 @@ function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = 1) {
 function Select-IronKiteForEdit {
     $cursor = Get-RosterCursor
     for ($step = 0; $step -lt 17 -and $cursor.Group -ne 17; ++$step) {
-        Press-GameKey 0x41 6 # Scroll left through the available groups.
+        Press-GameKey 0x41 6 130 # Scroll left through the available groups.
         $cursor = Get-RosterCursor
     }
     Wait-GameLog '\[roster\] selector opened Custom 1'
     for ($step = 0; $step -lt 4 -and $cursor.Id -ne '0E01'; ++$step) {
-        Press-GameKey 0x53 5 # Move past the group header and Trade to the wrestler row.
+        Press-GameKey 0x53 5 130 # Move past the group header and Trade to the wrestler row.
         $cursor = Get-RosterCursor
     }
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') {
@@ -155,7 +155,7 @@ function Select-IronKiteForEdit {
 }
 
 function Test-RosterEditor {
-    foreach ($step in 1..3) { Press-GameKey 0x53 3 } # Move from Exhibition to Edit Mode.
+    foreach ($step in 1..3) { Press-GameKey 0x53 4 130 } # Move from Exhibition to Edit Mode.
     Press-GameKey 0x20 16
     Save-Screen 'edit-native-roster'
     Select-IronKiteForEdit
@@ -164,10 +164,10 @@ function Test-RosterEditor {
     Wait-GameLog '\[roster\] opened editor for caw-iron-kite \(ID 0E01, height 190 cm\)'
     Save-Screen 'edit-iron-kite-fields'
     Press-GameKey 0x20 15 # Profile.
-    Press-GameKey 0x53 4 # Short Name.
-    Press-GameKey 0x53 4 # Height.
+    Press-GameKey 0x53 4 130 # Short Name.
+    Press-GameKey 0x53 4 130 # Height.
     Press-GameKey 0x20 9
-    Press-GameKey 0x53 4 # 190 cm to 191 cm.
+    Press-GameKey 0x53 4 130 # 190 cm to 191 cm.
     Save-Screen 'edit-iron-kite-height'
     Press-GameKey 0x20 11 # Apply the slider.
     Press-GameKey 0x0D 4 # Focus Accept on Profile.
@@ -183,18 +183,18 @@ function Test-RosterEditor {
     }
     Write-CheckNotice 'Windows Edit Mode' 'Iron Kite appeared in Custom 1 and the native Profile editor saved the height change from 190 to 191 cm.'
     Press-GameKey 0xA0 16 # Leave the wrestler selector.
-    foreach ($step in 1..3) { Press-GameKey 0x57 3 } # Return to Exhibition.
+    foreach ($step in 1..3) { Press-GameKey 0x57 4 130 } # Return to Exhibition.
 }
 
 function Test-AdditionalRosterSelection {
     if ($RosterSelection -in 'League', 'Tournament') {
-        if ($RosterSelection -eq 'Tournament') { Press-GameKey 0x44 3 }
-        Press-GameKey 0x53 3
+        if ($RosterSelection -eq 'Tournament') { Press-GameKey 0x44 4 130 }
+        Press-GameKey 0x53 4 130
         Press-GameKey 0x20 14
     } else {
         Press-GameKey 0x20 14 # Exhibition match type menu.
         $options = @{ Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
-        for ($choice = 0; $choice -lt $options[$RosterSelection]; ++$choice) { Press-GameKey 0x53 3 }
+        for ($choice = 0; $choice -lt $options[$RosterSelection]; ++$choice) { Press-GameKey 0x53 4 130 }
     }
     Save-Screen 'mode-menu'
     $initial = '\[roster\] selected Custom 1 when opening wrestler selection'
@@ -206,7 +206,7 @@ function Test-AdditionalRosterSelection {
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'Iron Kite was missing from Custom 1.' }
     Save-Screen 'mode-custom-roster'
 
-    Press-GameKey 0x44 8 # Select the first native group for the first participant.
+    Press-GameKey 0x44 8 130 # Select the first native group for the first participant.
     $cursor = Get-RosterCursor -Mode 0
     if ($cursor.Group -eq 17) { throw 'The group selector did not move to a native group.' }
     Press-GameKey 0x20 8 # Choose the wrestler.
@@ -215,7 +215,7 @@ function Test-AdditionalRosterSelection {
     if ($cursor.Selected[0] -le 0 -or $cursor.Selected[0] -eq 0x0E01 -or $cursor.Selected[0] -eq 0xFFFF) {
         throw 'The first position did not retain the selected native wrestler.'
     }
-    Press-GameKey 0x41 8 # Wrap back to the custom group for the second participant.
+    Press-GameKey 0x41 8 130 # Wrap back to the custom group for the second participant.
     $cursor = Get-RosterCursor -Mode 0
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'The second position could not select Iron Kite.' }
     Save-Screen 'mode-iron-kite-second-position'
@@ -227,7 +227,7 @@ function Test-AdditionalRosterSelection {
 
     if ($RosterSelection -in 'League', 'Tournament') { return }
 
-    Press-GameKey 0x44 7 # Use native wrestlers in the remaining positions.
+    Press-GameKey 0x44 7 130 # Use native wrestlers in the remaining positions.
     $started = '\[roster\] match player 2: caw-iron-kite \(ID 0E01\)'
     for ($confirmation = 0; $confirmation -lt 12 -and !(Select-String -LiteralPath $debugLog -Pattern $started -Quiet); ++$confirmation) {
         Press-GameKey 0x20 7
