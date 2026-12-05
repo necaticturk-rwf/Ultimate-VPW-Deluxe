@@ -4,6 +4,13 @@ The Windows baseline remains on `codex/windows-x64-ci`. The first roster preview
 `codex/expandable-roster`. The expanded registry is developed on `codex/full-roster-integration`
 and built through a separate package workflow.
 
+## Wrestler import foundation
+
+- Validate the WM2000 retail ROM identity and support source-tagged manifests for original profiles.
+- Reuse the native roster and editor for named categories and repeat imports.
+- Validate a converter for original or rights-cleared wrestler data, including explicit Deluxe
+  move mappings and supported appearance dependencies.
+
 ## Custom roster preview
 
 - Load portable manifests for original Deluxe Create-a-Wrestler characters.
@@ -17,4 +24,4 @@ and built through a separate package workflow.
 - Exercise each supported roster position, random selection, CPU versus CPU, championship ownership,
   and saved league and tournament progress using Iron Kite.
 - Cover the custom group picker as the roster grows and confirm native and Edit slot preservation.
-- Complete the Windows roster acceptance checks before adding importers or more wrestlers.
+- Complete the Windows roster acceptance checks before expanding the playable examples.

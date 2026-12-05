@@ -186,6 +186,13 @@ function Test-RosterEditor {
     Press-GameKey 0x20 16
     Save-Screen 'edit-native-roster'
     Select-IronKiteForEdit
+    Press-GameKey 0x44 6 130 # Move to the temporary named category.
+    $category = Get-RosterCursor -Mode 1
+    if ($category.Group -ne 18) { throw 'Edit Mode did not advance to the named roster category.' }
+    Wait-GameLog '\[roster\] selector opened GUEST'
+    Save-Screen 'edit-named-category'
+    Write-CheckNotice 'Windows named roster' 'The native Edit Mode selector opened the GUEST category after Custom 1.'
+    Select-IronKiteForEdit
     Save-Screen 'edit-iron-kite'
     Press-GameKey 0x20 16
     Wait-GameLog '\[roster\] opened editor for caw-iron-kite \(ID 0E01, height 190 cm\)'
@@ -570,7 +577,17 @@ if ($CustomRoster) {
     if ((Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $example -Algorithm SHA256).Hash) {
         throw 'The ZIP did not install the Iron Kite example in the portable roster library.'
     }
-    if ($RosterSelection -in 'ExtraPage', 'Random') {
+    if (!$RosterSelection) {
+        # The packaged roster is read first. Use an original manifest copy for the named page check.
+        $profile = Get-Content -LiteralPath $example -Raw | ConvertFrom-Json -AsHashtable
+        $profile.format = 'vpw64deluxe-caw-2'
+        $profile.id = 'caw-z-category-test'
+        $profile.category = 'GUEST'
+        $profile.asset_source = 'deluxe-rom'
+        $profile.source = @{ game = 'original'; revision = '1'; wrestler_id = 'category-test'; conversion_version = 1 }
+        $folder = New-Item -ItemType Directory -Path (Join-Path $package "wrestlers/$($profile.id)")
+        $profile | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder.FullName 'wrestler.json')
+    } elseif ($RosterSelection -in 'ExtraPage', 'Random') {
         # Copies in the extracted test installation exercise page growth and improve the odds of a custom draw.
         $profile = Get-Content -LiteralPath $example -Raw | ConvertFrom-Json
         $fixtureCount = if ($RosterSelection -eq 'ExtraPage') { 8 } else { 39 }

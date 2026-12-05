@@ -32,6 +32,44 @@ The 215-byte appearance record holds the four native Edit attires and in-game na
 four-byte checksums. Use records for original wrestlers created for the supported Deluxe
 version. The display name labels the import and the native name appears in the game.
 
+### Source-tagged profiles
+
+`vpw64deluxe-caw-2` uses the same verified Deluxe appearance and moves records for original
+wrestlers. Add these fields to a version 2 profile.
+
+| Field | Value |
+| --- | --- |
+| `category` | 1 to 12 uppercase ASCII letters or digits. `CUSTOM` designates the legacy pages. |
+| `asset_source` | `deluxe-rom`. The decoded appearance and moves reference parts in the verified Deluxe ROM. |
+| `source.game`, `source.revision`, `source.wrestler_id` | The three stable source keys. Each uses up to 48 lowercase ASCII letters, digits, periods or hyphens. |
+| `source.conversion_version` | Positive integer identifying the tool that produced the Deluxe records. |
+
+Import the manifest from **Import Wrestler** and use **Play**. The category shows up on the
+native promotion picker after the CUSTOM pages. Each category uses eight entries per page and
+shares the engine's 15-page capacity. The first page shows the category name and later pages use
+a number suffix.
+
+The registry ties the three source keys to the original destination ID. A repeat import returns
+the installed profile, even when the incoming manifest proposes a different ID or conversion
+version. Reimporting a hidden profile restores its assigned ID and original install data. The
+registry retains its edits. The first source-tagged profile upgrades the registry sidecar to
+`vpw64deluxe-roster-2`. Keep the previous preview in its own folder to continue using its earlier
+registry. The new version reads existing `vpw64deluxe-roster-1` files and keeps the same Deluxe
+save path and assigned wrestler IDs.
+
+### WM2000 source verification
+
+The private `wm2000-v1` release was verified as the 33,554,432-byte big-endian `NWXE` NTSC-U
+retail image with header revision 0. Its SHA-1 is
+`442d417a52ed672ca1a47e7261a5414debb1e27a`. The build-side verifier checks the header, size and
+checksum. The runtime import form accepts Deluxe-native records for original wrestlers.
+[Checksum reference](https://github.com/libretro/libretro-database/blob/c6f7d24ccfaa0c5b39014ba2bce9fb67ef3ae7e7/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat)
+
+Ultimate No Mercy documents separate source import and per-wrestler processing. VPW Studio
+documents game-specific project formats. These served as architecture references. The roster and
+ROM validation code uses this project's interfaces. [Ultimate No Mercy](https://github.com/shadynightinteractive/ultimate-no-mercy) ·
+[VPW Studio](https://github.com/AKI-Club/VPWStudio) · [WM2000 manual](https://vpw.ajworld.net/vpwstudio/Manual/wm2k.html)
+
 ## Registry and native records
 
 The registry allocates ID4 values `0x0E01` through `0x0E78` and their compact ID2 equivalents
@@ -53,6 +91,11 @@ and tournament saves have byte-wide participant fields. The standalone Deluxe sa
 manifest files remain suitable for use with the original roster path.
 
 ## Verification
+
+The Windows build runs an isolated registry test before compiling the game. It uses the original
+Iron Kite manifest and temporary source-tagged copies to check manifest validation, duplicate
+imports, category paging, the engine's page limit, stable IDs and edits restored by a second
+process. The package installs Iron Kite.
 
 The Windows workflow tests ROM selection, the standard game, editing Iron Kite through the native
 editor, loading him in a match, and restoring his edit after restart. It checks the standard save

@@ -1,5 +1,11 @@
 # Changelog
 
+## Wrestler import foundation
+
+- Added version 2 manifests with named roster categories and stable source identities for original Deluxe profiles.
+- Reimporting a source profile keeps its assigned ID and saved edits. The launcher can restore a hidden profile by its source identity.
+- Added a WM2000 retail ROM identity check and Windows registry tests for category paging, manifest rejection and save compatibility.
+
 ## Full roster integration preview
 
 - Installed wrestlers get permanent independent IDs that survive additions and removals in the library.

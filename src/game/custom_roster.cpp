@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -27,7 +28,10 @@ extern "C" void func_80007004(uint8_t* rdram, recomp_context* ctx);
 
 namespace {
     constexpr std::string_view format = "vpw64deluxe-caw-1";
+    constexpr std::string_view import_format = "vpw64deluxe-caw-2";
     constexpr std::string_view registry_format = "vpw64deluxe-roster-1";
+    constexpr std::string_view import_registry_format = "vpw64deluxe-roster-2";
+    constexpr std::string_view asset_format = "deluxe-rom";
     constexpr size_t wrestlers_per_group = 8;
     constexpr unsigned stock_groups = 17;
     // The selector stores the group in the low five bits of its header.
@@ -43,6 +47,8 @@ namespace {
     constexpr size_t native_appearance_size = attire_count * native_attire_size;
     constexpr size_t native_slot_size = native_appearance_size + native_moves_size;
     constexpr unsigned group_size = 0x38;
+    constexpr unsigned group_label_offset = 0x22;
+    constexpr size_t max_category_length = 12;
     constexpr unsigned result_size = 10;
     constexpr uint32_t id4_base = 0x0E01;
     constexpr uint32_t id2_base = 0x83;
@@ -59,10 +65,26 @@ namespace {
     static_assert(id2_base + max_wrestlers <= 0xFF); // 0xFF is reserved in Deluxe saves.
     static_assert(7 + attire_count * 51 + 4 == appearance_size);
     static_assert(12 + moves_size - 4 == native_moves_size);
+    static_assert(max_category_length + 4 <= group_size - group_label_offset); // Page suffix and null.
+
+    struct Source {
+        std::string game;
+        std::string revision;
+        std::string wrestler_id;
+        uint32_t conversion_version;
+
+        bool same_wrestler(const Source& other) const {
+            return game == other.game && revision == other.revision && wrestler_id == other.wrestler_id;
+        }
+
+        bool operator==(const Source&) const = default;
+    };
 
     struct Wrestler {
         std::string id;
         std::string name;
+        std::string category;
+        std::optional<Source> source;
         std::array<uint8_t, appearance_size> appearance;
         std::array<uint8_t, moves_size> moves;
         std::array<uint8_t, result_size> results{};
@@ -70,6 +92,11 @@ namespace {
         gpr native_appearance = 0;
         gpr native_moves = 0;
         int position = -1;
+    };
+
+    struct RosterPage {
+        std::string label;
+        std::vector<unsigned> members;
     };
 
     struct SavedReference {
@@ -88,6 +115,7 @@ namespace {
     // Registry order is the permanent identity. The visible pages can change independently.
     std::vector<Wrestler> registry;
     std::vector<unsigned> visible_slots;
+    std::vector<RosterPage> roster_pages;
     gpr guest_groups = 0;
     gpr guest_picker = 0;
     unsigned guest_group_count = 0;
@@ -202,13 +230,60 @@ namespace {
             });
     }
 
+    bool decode_source(const nlohmann::json& json, Wrestler& out) {
+        if (!json.contains("category") || !json["category"].is_string() ||
+            !json.contains("asset_source") || !json["asset_source"].is_string() ||
+            std::string_view(json["asset_source"].get_ref<const std::string&>()) != asset_format ||
+            !json.contains("source") || !json["source"].is_object()) {
+            return false;
+        }
+        out.category = json["category"].get<std::string>();
+        if (out.category.empty() || out.category.size() > max_category_length || out.category == "CUSTOM" ||
+            !std::ranges::all_of(out.category, [](char c) {
+                return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+            })) {
+            return false;
+        }
+
+        const auto& source = json["source"];
+        const auto valid_key = [&](const char* key) {
+            if (!source.contains(key) || !source[key].is_string()) {
+                return false;
+            }
+            const auto& value = source[key].get_ref<const std::string&>();
+            return !value.empty() && value.size() <= 48 && std::ranges::all_of(value, [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+            });
+        };
+        if (!valid_key("game") || !valid_key("revision") || !valid_key("wrestler_id") ||
+            !source.contains("conversion_version") || !source["conversion_version"].is_number_unsigned()) {
+            return false;
+        }
+        const auto version = source["conversion_version"].get<uint64_t>();
+        if (version == 0 || version > UINT32_MAX) {
+            return false;
+        }
+        out.source = Source{source["game"].get<std::string>(), source["revision"].get<std::string>(),
+            source["wrestler_id"].get<std::string>(), static_cast<uint32_t>(version)};
+        return true;
+    }
+
     bool decode_manifest(const nlohmann::json& json, Wrestler& out, std::string& error) {
         const auto has_text = [&](const char* key) {
             return json.contains(key) && json[key].is_string();
         };
-        if (!json.is_object() || !has_text("format") || json["format"].get<std::string>() != format ||
+        if (!json.is_object() || !has_text("format") ||
             !has_text("id") || !has_text("name") || !has_text("appearance") || !has_text("moves")) {
             error = "This file is not a Deluxe custom wrestler manifest.";
+            return false;
+        }
+        const std::string_view version = json["format"].get_ref<const std::string&>();
+        if (version != format && version != import_format) {
+            error = "This wrestler manifest version is unsupported.";
+            return false;
+        }
+        if (version == import_format && !decode_source(json, out)) {
+            error = "The wrestler needs a category, a valid source identity and Deluxe ROM asset references.";
             return false;
         }
 
@@ -226,6 +301,31 @@ namespace {
             return false;
         }
         return true;
+    }
+
+    nlohmann::json encode_manifest(const Wrestler& wrestler) {
+        nlohmann::json record = {
+            {"format", wrestler.source ? import_format : format}, {"id", wrestler.id}, {"name", wrestler.name},
+            {"appearance", encode_hex(wrestler.appearance)}, {"moves", encode_hex(wrestler.moves)},
+        };
+        if (wrestler.source) {
+            const auto& source = *wrestler.source;
+            record["category"] = wrestler.category;
+            record["asset_source"] = asset_format;
+            record["source"] = {{"game", source.game}, {"revision", source.revision}, {"wrestler_id", source.wrestler_id},
+                {"conversion_version", source.conversion_version}};
+        }
+        return record;
+    }
+
+    const Wrestler* find_source(std::span<const Wrestler> slots, const Wrestler& wrestler) {
+        if (!wrestler.source) {
+            return nullptr;
+        }
+        const auto existing = std::ranges::find_if(slots, [&](const Wrestler& slot) {
+            return slot.source && slot.source->same_wrestler(*wrestler.source);
+        });
+        return existing == slots.end() ? nullptr : &*existing;
     }
 
     bool read_manifest(const std::filesystem::path& path, Wrestler& out, std::string& contents, std::string& error) {
@@ -316,8 +416,11 @@ namespace {
     bool decode_registry(std::ifstream& input, std::vector<Wrestler>& slots, SavedReferences& references) {
         const auto json = nlohmann::json::parse(input, nullptr, false);
         if (!json.is_object() || !json.contains("format") || !json["format"].is_string() ||
-            json["format"].get_ref<const std::string&>() != registry_format ||
             !json.contains("slots") || !json["slots"].is_array() || json["slots"].size() > max_wrestlers) {
+            return false;
+        }
+        const std::string_view version = json["format"].get_ref<const std::string&>();
+        if (version != registry_format && version != import_registry_format) {
             return false;
         }
         std::vector<Wrestler> decoded;
@@ -325,7 +428,8 @@ namespace {
             Wrestler wrestler;
             std::string issue;
             if (!decode_manifest(slot, wrestler, issue) ||
-                std::ranges::find(decoded, wrestler.id, &Wrestler::id) != decoded.end()) {
+                (wrestler.source && version != import_registry_format) ||
+                std::ranges::find(decoded, wrestler.id, &Wrestler::id) != decoded.end() || find_source(decoded, wrestler)) {
                 return false;
             }
             if (slot.contains("edit")) {
@@ -392,11 +496,10 @@ namespace {
 
     bool write_registry(const std::vector<Wrestler>& slots) {
         auto records = nlohmann::json::array();
+        bool has_sources = false;
         for (const auto& wrestler : slots) {
-            nlohmann::json record = {
-                {"format", format}, {"id", wrestler.id}, {"name", wrestler.name},
-                {"appearance", encode_hex(wrestler.appearance)}, {"moves", encode_hex(wrestler.moves)},
-            };
+            auto record = encode_manifest(wrestler);
+            has_sources |= wrestler.source.has_value();
             if (!wrestler.edit.empty()) {
                 record["edit"] = encode_hex(wrestler.edit);
             }
@@ -411,7 +514,7 @@ namespace {
         }
         const auto path = registry_path();
         auto output = recomp::open_output_file_with_backup(path);
-        output << nlohmann::json{{"format", registry_format}, {"slots", std::move(records)},
+        output << nlohmann::json{{"format", has_sources ? import_registry_format : registry_format}, {"slots", std::move(records)},
             {"references", std::move(references)}}.dump(2) << '\n';
         output.close();
         if (!output) {
@@ -439,10 +542,14 @@ namespace {
         return true;
     }
 
-    bool attach_library(std::vector<Wrestler>& slots, std::span<const Wrestler> library, std::string& error) {
-        bool changed = false;
+    bool merge_library(std::vector<Wrestler>& slots, std::span<const Wrestler> library, bool& changed, std::string& error) {
         for (const auto& wrestler : library) {
             const auto existing = std::ranges::find(slots, wrestler.id, &Wrestler::id);
+            const auto* source_owner = find_source(slots, wrestler);
+            if (source_owner && source_owner->id != wrestler.id) {
+                error = "This wrestler source is already assigned to " + source_owner->id + ".";
+                return false;
+            }
             if (existing == slots.end()) {
                 if (slots.size() == max_wrestlers) {
                     error = "Every persistent custom ID has been assigned. A previously installed wrestler keeps its ID in saved events.";
@@ -450,20 +557,56 @@ namespace {
                 }
                 slots.push_back(wrestler);
                 changed = true;
-            } else if (existing->appearance != wrestler.appearance || existing->moves != wrestler.moves ||
-                       existing->name != wrestler.name) {
+                continue;
+            }
+            if (existing->source.has_value() != wrestler.source.has_value() ||
+                (existing->source && !existing->source->same_wrestler(*wrestler.source))) {
+                error = "Wrestler ID " + wrestler.id + " is assigned to a different source.";
+                return false;
+            }
+            if (existing->appearance != wrestler.appearance || existing->moves != wrestler.moves ||
+                existing->name != wrestler.name || existing->category != wrestler.category || existing->source != wrestler.source) {
                 existing->appearance = wrestler.appearance;
                 existing->moves = wrestler.moves;
                 existing->name = wrestler.name;
+                existing->category = wrestler.category;
+                existing->source = wrestler.source;
                 changed = true;
             }
         }
-        if (changed && !write_registry(slots)) {
-            error = "The persistent custom roster registry could not be saved. Check the game folder permissions and available disk space.";
-            log_rejected(registry_path(), error);
-            return false;
+        return true;
+    }
+
+    bool plan_pages(std::span<const Wrestler> slots, std::span<const Wrestler> library,
+                    std::vector<RosterPage>& pages, std::string& error) {
+        std::map<std::string_view, std::vector<unsigned>> categories;
+        for (unsigned index = 0; index < slots.size(); ++index) {
+            const auto& wrestler = slots[index];
+            if (std::ranges::find(library, wrestler.id, &Wrestler::id) != library.end()) {
+                categories[wrestler.category].push_back(index);
+            }
+        }
+        // An empty category sorts first, retaining the original CUSTOM pages and their order.
+        for (const auto& [category, members] : categories) {
+            for (size_t first = 0; first < members.size(); first += wrestlers_per_group) {
+                if (pages.size() == max_groups) {
+                    error = "The wrestler categories need more than the 15 additional roster pages supported by Deluxe.";
+                    return false;
+                }
+                const auto page_number = first / wrestlers_per_group + 1;
+                std::string label = category.empty() ? "CUSTOM" : std::string(category);
+                if (category.empty() || page_number > 1) {
+                    label += " " + std::to_string(page_number);
+                }
+                const auto last = std::min(first + wrestlers_per_group, members.size());
+                pages.push_back({std::move(label), {members.begin() + first, members.begin() + last}});
+            }
         }
         return true;
+    }
+
+    std::string page_log_label(const RosterPage& page) {
+        return page.label.starts_with("CUSTOM ") ? "Custom" + page.label.substr(6) : page.label;
     }
 
     uint32_t save_record_offset(uint8_t* rdram, gpr record) {
@@ -491,25 +634,35 @@ bool custom_roster::install(const std::filesystem::path& manifest, std::string& 
         return false;
     }
     if (const auto existing = std::ranges::find(current, wrestler.id, &Wrestler::id); existing != current.end()) {
-        if (existing->appearance == wrestler.appearance && existing->moves == wrestler.moves && existing->name == wrestler.name) {
-            message = wrestler.name + " is already ready. Press Play to use the custom roster.";
+        const bool same_source = wrestler.source && existing->source && existing->source->same_wrestler(*wrestler.source);
+        const bool same_legacy_record = !wrestler.source && !existing->source &&
+            existing->appearance == wrestler.appearance && existing->moves == wrestler.moves && existing->name == wrestler.name;
+        if (same_source || same_legacy_record) {
+            message = existing->name + " is already ready. Press Play to use the custom roster.";
             return true;
         }
         message = "A different wrestler is already installed with this ID.";
         return false;
     }
+    if (const auto* existing = find_source(current, wrestler)) {
+        message = existing->name + " is already ready. Press Play to use the custom roster.";
+        return true;
+    }
     std::vector<Wrestler> assigned;
     SavedReferences references;
-    if (!read_registry(assigned, references, message)) {
+    bool changed = false;
+    if (!read_registry(assigned, references, message) || !merge_library(assigned, current, changed, message)) {
         return false;
     }
-    for (const auto& candidate : current) {
-        if (std::ranges::find(assigned, candidate.id, &Wrestler::id) == assigned.end()) {
-            assigned.push_back(candidate);
-        }
+    if (const auto* saved = find_source(assigned, wrestler)) {
+        // A hidden wrestler keeps its original destination ID and data when it is restored.
+        wrestler = *saved;
+        contents = encode_manifest(wrestler).dump(2) + '\n';
     }
-    if (assigned.size() >= max_wrestlers && std::ranges::find(assigned, wrestler.id, &Wrestler::id) == assigned.end()) {
-        message = "Every persistent custom ID has been assigned.";
+    current.push_back(wrestler);
+    std::vector<RosterPage> pages;
+    if (!merge_library(assigned, std::span(current).last(1), changed, message) ||
+        !plan_pages(assigned, current, pages, message)) {
         return false;
     }
 
@@ -556,7 +709,14 @@ custom_roster::Preparation custom_roster::prepare(std::string& message) {
     const auto legacy_save = saves / legacy_save_subfolder(wrestlers) / filename;
     const auto profile_save = profile_path / filename;
     std::error_code ec;
-    if (!attach_library(slots, wrestlers, message)) {
+    bool changed = false;
+    std::vector<RosterPage> pages;
+    if (!merge_library(slots, wrestlers, changed, message) || !plan_pages(slots, wrestlers, pages, message)) {
+        return Preparation::Failed;
+    }
+    if (changed && !write_registry(slots)) {
+        message = "The persistent custom roster registry could not be saved. Check the game folder permissions and available disk space.";
+        log_rejected(registry_path(), message);
         return Preparation::Failed;
     }
     std::filesystem::create_directories(profile_path, ec);
@@ -578,12 +738,15 @@ custom_roster::Preparation custom_roster::prepare(std::string& message) {
     }
     ultramodern::set_initial_save_subfolder(std::move(subfolder));
     visible_slots.clear();
-    for (unsigned index = 0; index < slots.size(); ++index) {
-        if (std::ranges::find(wrestlers, slots[index].id, &Wrestler::id) != wrestlers.end()) {
-            slots[index].position = static_cast<int>(visible_slots.size());
+    for (size_t page = 0; page < pages.size(); ++page) {
+        const auto& members = pages[page].members;
+        for (size_t row = 0; row < members.size(); ++row) {
+            const auto index = members[row];
+            slots[index].position = static_cast<int>(page * wrestlers_per_group + row);
             visible_slots.push_back(index);
         }
     }
+    roster_pages = std::move(pages);
     registry = std::move(slots);
     fprintf(stderr, "[roster] prepared %zu installed wrestler(s) across %zu assigned IDs\n", visible_slots.size(), registry.size());
     return Preparation::Ready;
@@ -594,8 +757,7 @@ void vpw64dx_init_roster(uint8_t* rdram, recomp_context* ctx) {
     if (registry.empty() || guest_groups) {
         return;
     }
-    const auto count = visible_slots.size();
-    const auto groups = (count + wrestlers_per_group - 1) / wrestlers_per_group;
+    const auto groups = roster_pages.size();
     // Round up the scratch space for native word accesses made by the decoder.
     const gpr storage = allocate_guest(rdram,
         groups * group_size + group_limit * sizeof(uint16_t) + registry.size() * native_slot_size + 0xE0);
@@ -621,20 +783,18 @@ void vpw64dx_init_roster(uint8_t* rdram, recomp_context* ctx) {
 
     for (size_t group = 0; group < groups; ++group) {
         const gpr record = storage + group * group_size;
-        const size_t first = group * wrestlers_per_group;
-        const size_t members = std::min(wrestlers_per_group, count - first);
-        for (size_t position = 0; position < members; ++position) {
-            const size_t index = visible_slots[first + position];
+        const auto& page = roster_pages[group];
+        const auto log_label = page_log_label(page);
+        for (size_t position = 0; position < page.members.size(); ++position) {
+            const auto index = page.members[position];
             const auto& wrestler = registry[index];
             MEM_HU(position * 4, record) = id4_base + index;
             MEM_HU(position * 4 + 2, record) = id2_base + index;
-            fprintf(stderr, "[roster] %s loaded in Custom %zu, slot %zu (ID %04X)\n",
-                wrestler.id.c_str(), group + 1, position + 1, id4_base + static_cast<unsigned>(index));
+            fprintf(stderr, "[roster] %s loaded in %s, slot %zu (ID %04X)\n",
+                wrestler.id.c_str(), log_label.c_str(), position + 1, id4_base + index);
         }
-        MEM_HU(0x20, record) = static_cast<uint16_t>(members);
-        std::array<char, 10> label{};
-        std::snprintf(label.data(), label.size(), "CUSTOM %u", static_cast<unsigned>(group + 1));
-        write_guest(rdram, record + 0x22, {reinterpret_cast<const uint8_t*>(label.data()), label.size()});
+        MEM_HU(0x20, record) = static_cast<uint16_t>(page.members.size());
+        write_guest(rdram, record + group_label_offset, {reinterpret_cast<const uint8_t*>(page.label.c_str()), page.label.size() + 1});
     }
     guest_group_count = static_cast<unsigned>(groups);
     guest_groups = storage;
@@ -651,7 +811,7 @@ void vpw64dx_roster_select_initial_group(uint8_t* rdram, gpr screen) {
     MEM_H(0, selected_group_address) = stock_groups;
     MEM_W(0, selected_group_record_address) = guest_groups;
     selected = true;
-    fprintf(stderr, "[roster] selected Custom 1 when opening wrestler selection\n");
+    fprintf(stderr, "[roster] selected %s when opening wrestler selection\n", page_log_label(roster_pages.front()).c_str());
 }
 
 unsigned vpw64dx_roster_group_limit(uint8_t* rdram) {
@@ -782,9 +942,8 @@ int vpw64dx_roster_group_member(recomp_context* ctx, int short_id) {
     if (static_cast<uint32_t>(ctx->r4) >= group_limit || static_cast<uint32_t>(ctx->r4) < stock_groups) {
         return 0;
     }
-    const size_t visible = group * wrestlers_per_group + position;
-    ctx->r2 = position < wrestlers_per_group && visible < visible_slots.size()
-        ? (short_id ? id2_base : id4_base) + visible_slots[visible] : 0;
+    ctx->r2 = group < roster_pages.size() && position < roster_pages[group].members.size()
+        ? (short_id ? id2_base : id4_base) + roster_pages[group].members[position] : 0;
     return 1;
 }
 
@@ -906,7 +1065,7 @@ void vpw64dx_roster_note_group(uint8_t* rdram) {
     }
     previous_group = group;
     if (static_cast<unsigned>(group) >= stock_groups && static_cast<unsigned>(group) < stock_groups + guest_group_count) {
-        fprintf(stderr, "[roster] selector opened Custom %u\n", group - stock_groups + 1);
+        fprintf(stderr, "[roster] selector opened %s\n", page_log_label(roster_pages[group - stock_groups]).c_str());
     }
 }
 

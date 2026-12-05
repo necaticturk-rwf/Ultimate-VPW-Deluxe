@@ -5,6 +5,27 @@ param([switch]$ToolsOnly)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+function Test-WrestlerRegistry([string]$Stage) {
+    $root = (Get-Location).Path
+    $includes = @(
+        'include', 'vendor/rt64/src/contrib', 'vendor/N64ModernRuntime/N64Recomp/include',
+        'vendor/N64ModernRuntime/librecomp/include', 'vendor/N64ModernRuntime/librecomp/include/librecomp',
+        'vendor/N64ModernRuntime/ultramodern/include', 'vendor/N64ModernRuntime/thirdparty/concurrentqueue'
+    ) | ForEach-Object { "/I$(Join-Path $root $_)" }
+    $sources = @('src/game/custom_roster.cpp', 'tools/windows/roster-tests.cpp',
+        'vendor/N64ModernRuntime/librecomp/src/files.cpp') | ForEach-Object { Join-Path $root $_ }
+    $testWork = New-Item -ItemType Directory -Path (Join-Path $Stage 'roster-tests')
+    $profile = Join-Path $testWork.FullName 'profile'
+    Push-Location $testWork.FullName
+    try {
+        clang-cl /nologo /EHsc /std:c++20 /DNOMINMAX @includes @sources /Fe:roster-tests.exe
+        & ./roster-tests.exe setup $profile (Join-Path $root 'examples/wrestlers/iron-kite/wrestler.json')
+        & ./roster-tests.exe restore $profile
+    } finally {
+        Pop-Location
+    }
+}
+
 function Test-PortablePackage([string]$Package) {
     $required = @(
         'VPW64Deluxe.exe', 'SDL2.dll', 'dxcompiler.dll', 'dxil.dll', 'portable.txt',
@@ -70,12 +91,6 @@ try {
         return
     }
 
-    # Check the registry against the Windows standard library before regenerating game code.
-    clang-cl /nologo /Zs /EHsc /std:c++20 /DNOMINMAX `
-        /Iinclude /Ivendor/rt64/src/contrib /Ivendor/N64ModernRuntime/N64Recomp/include `
-        /Ivendor/N64ModernRuntime/librecomp/include /Ivendor/N64ModernRuntime/ultramodern/include `
-        /Ivendor/N64ModernRuntime/thirdparty/concurrentqueue src/game/custom_roster.cpp
-
     $rom = (Resolve-Path -LiteralPath 'rom/vpw64deluxe.z64').Path
     $expectedSHA1 = '2ad9eb023a93f74c4f77e313a8bd583cec0c53d9'
     if ((Get-FileHash -LiteralPath $rom -Algorithm SHA1).Hash -ne $expectedSHA1) {
@@ -85,6 +100,7 @@ try {
     $stage = Join-Path (Get-Location).Path ('work/windows-ci-' + [guid]::NewGuid().ToString('N'))
     $regen = Join-Path $stage 'regen'
     New-Item -ItemType Directory -Path $regen, (Join-Path $regen 'work') -Force | Out-Null
+    Test-WrestlerRegistry $stage
     Copy-Item -LiteralPath 'tools', 'syms', 'rsp', 'vpw2.toml' -Destination $regen -Recurse
     Copy-Item -LiteralPath 'build-win-tools/N64Recomp.exe', 'build-win-tools/RSPRecomp.exe' -Destination $regen
     Copy-Item -LiteralPath $rom -Destination (Join-Path $regen 'vpw2.z64')
