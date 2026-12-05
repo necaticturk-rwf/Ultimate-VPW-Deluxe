@@ -211,5 +211,5 @@ def patch_roster(directory):
                 "L_8000B778:\n    if (vpw64dx_roster_match_setup(ctx)) goto L_8000B90C;\n")
         if index == 54:
             source = edit(source, "L_8014CF88:\n",
-                "L_8014CF88:\n    vpw64dx_roster_match_enter(rdram, S32(0x800B5CC0u));\n")
+                "L_8014CF88:\n    vpw64dx_roster_match_enter(rdram);\n")
         path.write_text(source, encoding="utf-8")

@@ -30,7 +30,7 @@ int vpw64dx_roster_match_setup(recomp_context* ctx);
 void vpw64dx_roster_note_group(uint8_t* rdram);
 void vpw64dx_roster_note_cursor(uint8_t* rdram, gpr screen, gpr cursor, gpr row);
 void vpw64dx_roster_note_editor(uint8_t* rdram, gpr id);
-void vpw64dx_roster_match_enter(uint8_t* rdram, gpr player_ids);
+void vpw64dx_roster_match_enter(uint8_t* rdram);
 void vpw64dx_roster_note_action(uint8_t* rdram, gpr fighter, unsigned action);
 
 enum {

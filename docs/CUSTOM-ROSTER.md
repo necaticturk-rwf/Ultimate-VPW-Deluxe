@@ -54,7 +54,12 @@ manifest files remain suitable for use with the original roster path.
 
 ## Verification
 
-The Windows workflow tests the portable launcher and runs gameplay checks from the extracted ZIP.
+The Windows workflow tests ROM selection, the standard game, editing Iron Kite through the native
+editor, loading him in a match, and restoring his edit after restart. It checks the standard save
+and compares the original appearance records and Edit moves with the custom profile. Additional
+Windows selector tests use the same ZIP and read the IDs committed by the game into the chosen
+participant positions. Ring tests check the active fighter state as the match runs.
+
 The runner downloads the verified Deluxe ROM from the private release. The distributable contains
 the game, runtime DLLs and Iron Kite's manifest. See [WINDOWS-BUILD.md](WINDOWS-BUILD.md) for the
-workflow and test artifact locations.
+workflow and artifact instructions.

@@ -6,7 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Evidence,
     [string]$BaselineSave,
     [switch]$CustomRoster,
-    [ValidateSet('Tag', 'ThreeWay', 'BattleRoyal', 'Elimination', 'League', 'Tournament')]
+    [ValidateSet('Tag', 'ThreeWay', 'BattleRoyal', 'Elimination', 'League', 'Tournament', 'Watch')]
     [string]$RosterSelection
 )
 
@@ -30,7 +30,7 @@ function Wait-GameLog([string]$Pattern, [int]$Seconds = 25) {
     throw "The game did not reach '$Pattern'."
 }
 
-function Read-MatchSamples([int]$Participant = 1) {
+function Read-MatchSamples([int]$Participant = 1, [switch]$CpuOnly) {
     foreach ($file in Get-ChildItem -LiteralPath $package -Filter 'ram-*.bin' -File) {
         if ($file.Length -ne 8MB -or $readSamples.Contains($file.Name)) { continue }
         try {
@@ -48,6 +48,9 @@ function Read-MatchSamples([int]$Participant = 1) {
             $move = [BitConverter]::ToUInt32($ram, $record + 0x2F0)
             $active = $active -and $condition -le $ceiling -and $ceiling -gt 0 -and $ceiling -le 255 -and
                 $move -ge 0x80000400u -and $move -lt 0x80800000u
+            if ($CpuOnly) {
+                $active = $active -and [BitConverter]::ToInt32($ram, $record + 0x14) -eq -1
+            }
         }
         $player = [BitConverter]::ToUInt16($ram, (0x0B5CC0 + 2 * ($Participant - 1)) -bxor 2)
         $fighter = 0x16C450 + 0x314 * ($Participant - 1)
@@ -118,24 +121,47 @@ function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = 1) {
             try { $ram = [IO.File]::ReadAllBytes($file.FullName) } catch [IO.IOException] { continue }
             $screen = [BitConverter]::ToUInt16($ram, 0x3ED34 -bxor 2)
             $currentMode = [BitConverter]::ToUInt32($ram, 0x179060)
-            $observed = 'screen=0x{0:X}, mode=0x{1:X}' -f $screen, $currentMode
-            if ($screen -in 0x13, 0x14, 0x18 -and $currentMode -eq $Mode) {
+            $count = [BitConverter]::ToUInt32($ram, 0x0B62E8)
+            $observed = 'screen=0x{0:X}, mode=0x{1:X}, confirmed={2}' -f $screen, $currentMode, $count
+            $id = $null
+            $group = $null
+            $row = $null
+            if ($screen -in 0x13, 0x14, 0x18) {
                 # Read the active selector's cursor and tile ID in the native menu work area.
                 $menu = 0x176640 + $screen * 0x138
                 $group = [BitConverter]::ToUInt16($ram, 0x0A4168 -bxor 2)
                 $row = [BitConverter]::ToInt16($ram, ($menu + 4) -bxor 2)
                 $tiles = [BitConverter]::ToUInt32($ram, $menu + 0x14) -band 0x1FFFFFFF
                 if ($row -ge 0 -and $row -lt 12 -and $tiles -gt 0 -and $tiles -le 0x7FF000) {
-                    $id = [BitConverter]::ToUInt16($ram, ($tiles + $row * 0x88 + 0x62) -bxor 2)
-                    $selected = 0..3 | ForEach-Object { [BitConverter]::ToUInt16($ram, (0x0A4184 + 12 * $_) -bxor 2) }
-                    return @{ Group = $group; Row = $row; Id = ('{0:X4}' -f $id); Selected = $selected }
+                    $id = '{0:X4}' -f [BitConverter]::ToUInt16($ram, ($tiles + $row * 0x88 + 0x62) -bxor 2)
                 }
+            }
+            # Once the last wrestler is confirmed, the selection buffer still holds IDs on the match card.
+            if ($Mode -eq -1 -or ($currentMode -eq $Mode -and $null -ne $id)) {
+                $selected = 0..49 | ForEach-Object { [BitConverter]::ToUInt16($ram, (0x0A4184 + 12 * $_) -bxor 2) }
+                return @{ Screen = $screen; Group = $group; Row = $row; Id = $id; Count = $count; Selected = $selected }
             }
         }
         if ($game.HasExited) { break }
         Start-Sleep -Milliseconds 250
     } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
     throw "The native wrestler selector did not report a cursor ($observed)."
+}
+
+function Confirm-RosterWrestler([hashtable]$Cursor) {
+    $index = $Cursor.Count
+    if ($index -ge 50 -or $Cursor.Id -in $null, '0000', '00FF', 'FFFF') {
+        throw ('The lineup had no selectable wrestler at position {0} (tile {1}).' -f ($index + 1), $Cursor.Id)
+    }
+    $expected = [Convert]::ToUInt16($Cursor.Id, 16)
+    for ($tap = 0; $tap -lt 5; ++$tap) {
+        Press-GameKey 0x20 6 130 # Select the wrestler, then confirm an available attire.
+        $lineup = Get-RosterCursor -Mode -1
+        if ($lineup.Count -gt $index -and $lineup.Selected[$index] -eq $expected) { return $lineup }
+        if ($lineup.Count -gt $index -or $null -eq $lineup.Id) { break }
+    }
+    throw ('Position {0} expected {1:X4}, found {2:X4} (screen {3:X2}, {4} confirmed, tile {5}).' -f
+        ($index + 1), $expected, $lineup.Selected[$index], $lineup.Screen, $lineup.Count, $lineup.Id)
 }
 
 function Select-IronKiteForEdit {
@@ -190,62 +216,74 @@ function Test-AdditionalRosterSelection {
     if ($RosterSelection -in 'League', 'Tournament') {
         if ($RosterSelection -eq 'Tournament') { Press-GameKey 0x44 4 130 }
         Press-GameKey 0x53 4 130
-        Press-GameKey 0x20 14
+        Press-GameKey 0x20 12 130
     } else {
-        Press-GameKey 0x20 14 # Exhibition match type menu.
-        $options = @{ Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
+        Press-GameKey 0x20 12 130 # Exhibition match type menu.
+        $options = @{ Watch = 0; Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
         for ($choice = 0; $choice -lt $options[$RosterSelection]; ++$choice) { Press-GameKey 0x53 4 130 }
+        if ($RosterSelection -eq 'Watch') {
+            Press-GameKey 0x20 10 130 # Single Match.
+            Press-GameKey 0x20 10 130 # Default venue.
+            foreach ($choice in 1..2) { Press-GameKey 0x53 4 130 } # Select COM vs COM.
+        }
     }
     Save-Screen 'mode-menu'
     $initial = '\[roster\] selected Custom 1 when opening wrestler selection'
-    for ($step = 0; $step -lt 8 -and !(Select-String -LiteralPath $debugLog -Pattern $initial -Quiet); ++$step) {
-        Press-GameKey 0x20 14 # Accept the defaults until wrestler selection opens.
+    for ($step = 0; $step -lt 10 -and !(Select-String -LiteralPath $debugLog -Pattern $initial -Quiet); ++$step) {
+        Press-GameKey 0x20 8 130 # Accept the defaults until wrestler selection opens.
+        if ($RosterSelection -eq 'Elimination' -and $step -eq 5 -and
+            !(Select-String -LiteralPath $debugLog -Pattern $initial -Quiet)) {
+            Press-GameKey 0x0D 8 130 # Accept the elimination team sizes.
+        }
     }
     Wait-GameLog $initial
     $cursor = Get-RosterCursor -Mode 0
-    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'Iron Kite was missing from Custom 1.' }
+    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01' -or $cursor.Count -ne 0) {
+        throw 'The unfilled wrestler selector did not open on Iron Kite in Custom 1.'
+    }
     Save-Screen 'mode-custom-roster'
 
     Press-GameKey 0x44 8 130 # Select the first native group for the first participant.
     $cursor = Get-RosterCursor -Mode 0
     if ($cursor.Group -eq 17) { throw 'The group selector did not move to a native group.' }
-    Press-GameKey 0x20 8 # Choose the wrestler.
-    Press-GameKey 0x20 10 # Choose their first attire.
-    $cursor = Get-RosterCursor -Mode 0
-    if ($cursor.Selected[0] -le 0 -or $cursor.Selected[0] -eq 0x0E01 -or $cursor.Selected[0] -eq 0xFFFF) {
-        throw 'The first position did not retain the selected native wrestler.'
-    }
+    $cursor = Confirm-RosterWrestler $cursor
+    if ($cursor.Count -ne 1) { throw 'The test did not stop after confirming the first fighter.' }
     Press-GameKey 0x41 8 130 # Wrap back to the custom group for the second participant.
     $cursor = Get-RosterCursor -Mode 0
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'The second position could not select Iron Kite.' }
     Save-Screen 'mode-iron-kite-second-position'
-    Press-GameKey 0x20 8
-    Press-GameKey 0x20 10
-    $cursor = Get-RosterCursor -Mode 0
+    $cursor = Confirm-RosterWrestler $cursor
     if ($cursor.Selected[1] -ne 0x0E01) { throw 'The second position did not retain Iron Kite in the native lineup.' }
     Write-CheckNotice "Windows $RosterSelection selection" 'The native lineup accepted a stock wrestler in the first position and Iron Kite (ID 0E01) in the second.'
 
     if ($RosterSelection -in 'League', 'Tournament') { return }
 
-    Press-GameKey 0x44 7 130 # Use native wrestlers in the remaining positions.
-    $started = '\[roster\] match player 2: caw-iron-kite \(ID 0E01\)'
-    for ($confirmation = 0; $confirmation -lt 12 -and !(Select-String -LiteralPath $debugLog -Pattern $started -Quiet); ++$confirmation) {
-        Press-GameKey 0x20 7
-        if ($confirmation -in 5, 8 -and !(Select-String -LiteralPath $debugLog -Pattern $started -Quiet)) {
-            Press-GameKey 0x0D 7 # Move from the lineup or match card to the ring.
+    while ($cursor.Id -and $cursor.Count -lt 10) {
+        Press-GameKey 0x44 6 130 # Use a native group for each remaining position.
+        $cursor = Confirm-RosterWrestler (Get-RosterCursor -Mode 0)
+    }
+    $started = '\[roster\] match player ([2-4]): caw-iron-kite \(ID 0E01\)'
+    foreach ($key in 0x20, 0x0D, 0x20, 0x0D, 0x20, 0x20) {
+        if (Select-String -LiteralPath $debugLog -Pattern $started -Quiet) {
+            break
         }
+        Press-GameKey $key 9 130 # Confirm the lineup and accept the match card.
     }
     Wait-GameLog $started 25
+    $match = Select-String -LiteralPath $debugLog -Pattern $started | Select-Object -Last 1
+    $participant = [int]$match.Matches[0].Groups[1].Value
     $actions = [Collections.Generic.HashSet[int]]::new()
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        foreach ($action in Read-MatchSamples -Participant 2) { [void]$actions.Add($action) }
+        foreach ($action in Read-MatchSamples -Participant $participant -CpuOnly:($RosterSelection -eq 'Watch')) {
+            [void]$actions.Add($action)
+        }
         if ($actions.Count -ge 2 -or $game.HasExited) { break }
         Start-Sleep -Seconds 4
     } while ($timer.Elapsed.TotalSeconds -lt 90)
-    if ($actions.Count -lt 2) { throw 'Iron Kite did not perform two distinct native fighter actions in the second position.' }
+    if ($actions.Count -lt 2) { throw "Iron Kite did not perform two distinct native fighter actions in ring position $participant." }
     Save-Screen 'mode-iron-kite-in-ring'
-    Write-CheckNotice "Windows $RosterSelection ring" 'Iron Kite performed distinct native fighter actions in the second position.'
+    Write-CheckNotice "Windows $RosterSelection ring" "Iron Kite performed distinct native fighter actions in ring position $participant."
 }
 
 function Select-LauncherFile([string]$Path, [double]$ButtonX) {
@@ -647,7 +685,7 @@ try {
     }
     if (Test-Path -LiteralPath $debugLog) {
         Copy-Item -LiteralPath $debugLog -Destination $Evidence
-        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|Device Name:|unhandled exception|WCW_QUIT_AFTER|game threads stopped' |
+        $markers = Select-String -LiteralPath $debugLog -Pattern '\[rom\]|\[boot\]|\[roster\]|Device Name:|unhandled exception|\[wcw\]   access|^  #[ 0-9]+  |WCW_QUIT_AFTER|game threads stopped' |
             Select-Object -Last 35 -ExpandProperty Line
         Write-CheckNotice 'Windows launch log' ($markers -join "`n")
     }

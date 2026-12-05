@@ -54,6 +54,7 @@ namespace {
     constexpr gpr selected_group_record_address = S32(0x800A4180u);
     constexpr gpr stock_picker_address = S32(0x80178FD8u);
     constexpr gpr save_buffer_address = S32(0x80108CC0u);
+    constexpr gpr match_wrestler_ids_address = S32(0x800B5CC0u);
     constexpr std::streamoff max_manifest_size = 8192;
     static_assert(id2_base + max_wrestlers <= 0xFF); // 0xFF is reserved in Deluxe saves.
     static_assert(7 + attire_count * 51 + 4 == appearance_size);
@@ -881,13 +882,13 @@ int vpw64dx_roster_match_setup(recomp_context* ctx) {
     return 1;
 }
 
-void vpw64dx_roster_match_enter(uint8_t* rdram, gpr player_ids) {
+void vpw64dx_roster_match_enter(uint8_t* rdram) {
     if (!guest_groups) {
         return;
     }
     logged_actions.fill(0);
     for (unsigned player = 0; player < logged_actions.size(); ++player) {
-        const auto id = MEM_HU(player * 2, player_ids);
+        const auto id = MEM_HU(player * 2, match_wrestler_ids_address);
         if (const auto* wrestler = find_wrestler(id, id4_base)) {
             fprintf(stderr, "[roster] match player %u: %s (ID %04X)\n", player + 1, wrestler->id.c_str(), unsigned(id));
         }
@@ -944,7 +945,7 @@ void vpw64dx_roster_note_action(uint8_t* rdram, gpr fighter, unsigned action) {
         logged_actions[player] >= 24) {
         return;
     }
-    const auto id = MEM_HU(player * 2, S32(0x800B5CC0u));
+    const auto id = MEM_HU(player * 2, match_wrestler_ids_address);
     if (const auto* wrestler = find_wrestler(id, id4_base)) {
         ++logged_actions[player];
         fprintf(stderr, "[roster] ring action player %u: %s (%04X)\n", player + 1, wrestler->id.c_str(), action);
