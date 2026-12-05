@@ -61,5 +61,30 @@ Windows selector tests use the same ZIP and read the IDs committed by the game i
 participant positions. Ring tests check the active fighter state as the match runs.
 
 The runner downloads the verified Deluxe ROM from the private release. The distributable contains
-the game, runtime DLLs and Iron Kite's manifest. See [WINDOWS-BUILD.md](WINDOWS-BUILD.md) for the
-workflow and artifact instructions.
+the game, runtime DLLs and Iron Kite's manifest. [Windows build and artifact guide](WINDOWS-BUILD.md)
+
+### Windows x64 preview results
+
+| Check | Result |
+| --- | --- |
+| Portable launch and standard game | The native file picker rejected an invalid ROM, loaded a verified ROM from a Unicode path, and reached the title, menus and ring. |
+| Edit Mode and restart | Iron Kite's height changed from 190 to 191 cm and was restored after restarting. The standard save hash, all 114 original appearance records and the moves in the 16 Edit slots matched the baseline. |
+| Singles | Iron Kite entered the ring and performed distinct native actions. |
+| Tag, 3-Way and Battle Royal | The second position committed ID `0E01`. The Windows recordings show active fighter records, different native actions and an advancing match clock. |
+| CPU vs CPU | Both active fighters were CPU controlled. Iron Kite played in the second position. |
+| Elimination | The lineup accepted Iron Kite in its first and second red positions in separate sessions. His name appeared on the first match card when selected first. Both roster profiles reached the card and stayed there during the Windows comparison. |
+| League and Tournament | The first position accepted a stock wrestler and the second accepted Iron Kite. |
+| Additional pages | A temporary library of nine profiles created CUSTOM 2. The native selector committed its ninth profile with ID `0E09`. |
+| Random | The native Random control reached the temporary library and focused ID `0E02`. |
+
+The build and match selector recordings use the same Windows ZIP. The Tag, 3-Way and Battle Royal
+tests initially sampled the same idle action every four seconds. The engine logs and the recorded
+match screens provide the transient actions and the running clock. The test now checks both the
+active fighter record and the action log.
+[Build and core checks](https://github.com/necaticturk-rwf/VPW-ROM-Data/actions/runs/47519072812) ·
+[Match selector recordings](https://github.com/necaticturk-rwf/VPW-ROM-Data/actions/runs/47521890589) ·
+[Random and standard Elimination comparison](https://github.com/necaticturk-rwf/VPW-ROM-Data/actions/runs/47547659649)
+
+Full acceptance requires Windows gameplay verification from the Elimination match card onward,
+title match and championship ownership checks, saving match results and resuming League and
+Tournament progress, and exercising the remaining participant positions and editor fields.

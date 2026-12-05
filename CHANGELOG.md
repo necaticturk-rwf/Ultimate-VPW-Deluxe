@@ -6,6 +6,7 @@
 - The native roster selector and random opponent selection read the custom groups. Additional pages appear in groups of eight.
 - Edit Mode commits custom wrestler appearance and moves through the game's normal editor. The registry stores the edited records beside the game.
 - Fixed the guest memory address used by the Windows in-ring wrestler diagnostics.
+- Windows preview checks cover Edit Mode persistence, stock save preservation, additional custom pages and native Random selection.
 - Custom wrestlers have their own ranking records. Match history and event saves can restore custom IDs from the registry alongside the Deluxe save.
 - **Play** uses a persistent roster save instead of changing save profiles when the library changes. It copies the matching first-preview save on first use when available.
 
