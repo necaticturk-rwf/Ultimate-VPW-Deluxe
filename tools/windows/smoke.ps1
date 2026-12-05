@@ -30,7 +30,7 @@ function Wait-GameLog([string]$Pattern, [int]$Seconds = 25) {
     throw "The game did not reach '$Pattern'."
 }
 
-function Read-MatchSamples {
+function Read-MatchSamples([int]$Participant = 1) {
     foreach ($file in Get-ChildItem -LiteralPath $package -Filter 'ram-*.bin' -File) {
         if ($file.Length -ne 8MB -or $readSamples.Contains($file.Name)) { continue }
         try {
@@ -49,9 +49,10 @@ function Read-MatchSamples {
             $active = $active -and $condition -le $ceiling -and $ceiling -gt 0 -and $ceiling -le 255 -and
                 $move -ge 0x80000400u -and $move -lt 0x80800000u
         }
-        $player = [BitConverter]::ToUInt16($ram, 0x0B5CC0 -bxor 2)
-        $action = [BitConverter]::ToUInt16($ram, (0x16C450 + 0x1E) -bxor 2)
-        '{0} player1=0x{1:X4} action=0x{2:X4} active={3}' -f $file.Name, $player, $action, $active |
+        $player = [BitConverter]::ToUInt16($ram, (0x0B5CC0 + 2 * ($Participant - 1)) -bxor 2)
+        $fighter = 0x16C450 + 0x314 * ($Participant - 1)
+        $action = [BitConverter]::ToUInt16($ram, ($fighter + 0x1E) -bxor 2)
+        '{0} player{1}=0x{2:X4} action=0x{3:X4} active={4}' -f $file.Name, $Participant, $player, $action, $active |
             Add-Content -LiteralPath (Join-Path $Evidence 'ring-state.txt')
         if ($active -and $player -eq 0x0E01) { $action }
     }
@@ -68,7 +69,9 @@ function Save-Screen([string]$Name) {
 
         # A low-resolution image in the check is useful when the evidence ZIP cannot be downloaded.
         if ($Name -notin '04-title', '05-main-menu', '07-wrestler-select', '07-iron-kite-select',
-                         '08-match-setup', '09-ring', '10-iron-kite-match', 'failure') {
+                         '08-match-setup', '09-ring', '10-iron-kite-match', 'edit-iron-kite-fields',
+                         'edit-iron-kite-height', 'mode-menu', 'mode-iron-kite-second-position',
+                         'mode-iron-kite-in-ring', 'failure') {
             return
         }
         $jpeg = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'
@@ -221,6 +224,28 @@ function Test-AdditionalRosterSelection {
     $cursor = Get-RosterCursor -Mode 0
     if ($cursor.Selected[1] -ne 0x0E01) { throw 'The second position did not retain Iron Kite in the native lineup.' }
     Write-CheckNotice "Windows $RosterSelection selection" 'The native lineup accepted a stock wrestler in the first position and Iron Kite (ID 0E01) in the second.'
+
+    if ($RosterSelection -in 'League', 'Tournament') { return }
+
+    Press-GameKey 0x44 7 # Use native wrestlers in the remaining positions.
+    $started = '\[roster\] match player 2: caw-iron-kite \(ID 0E01\)'
+    for ($confirmation = 0; $confirmation -lt 12 -and !(Select-String -LiteralPath $debugLog -Pattern $started -Quiet); ++$confirmation) {
+        Press-GameKey 0x20 7
+        if ($confirmation -in 5, 8 -and !(Select-String -LiteralPath $debugLog -Pattern $started -Quiet)) {
+            Press-GameKey 0x0D 7 # Move from the lineup or match card to the ring.
+        }
+    }
+    Wait-GameLog $started 25
+    $actions = [Collections.Generic.HashSet[int]]::new()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        foreach ($action in Read-MatchSamples -Participant 2) { [void]$actions.Add($action) }
+        if ($actions.Count -ge 2 -or $game.HasExited) { break }
+        Start-Sleep -Seconds 4
+    } while ($timer.Elapsed.TotalSeconds -lt 90)
+    if ($actions.Count -lt 2) { throw 'Iron Kite did not perform two distinct native fighter actions in the second position.' }
+    Save-Screen 'mode-iron-kite-in-ring'
+    Write-CheckNotice "Windows $RosterSelection ring" 'Iron Kite performed distinct native fighter actions in the second position.'
 }
 
 function Select-LauncherFile([string]$Path, [double]$ButtonX) {
@@ -437,11 +462,11 @@ if ($CustomRoster) {
 
 $readSamples = [Collections.Generic.HashSet[string]]::new()
 $sampleTimes = if ($RosterSelection) {
-    (16..95 | ForEach-Object { $_ * 4000 }) -join ','
+    (16..120 | ForEach-Object { $_ * 4000 }) -join ','
 } elseif ($CustomRoster) {
     ((18..65 + 81..151) | ForEach-Object { $_ * 4000 }) -join ','
 } else { $null }
-$quitAfter = if ($RosterSelection) { 330 } elseif ($CustomRoster) { 585 } else { 245 }
+$quitAfter = if ($RosterSelection) { 460 } elseif ($CustomRoster) { 585 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
