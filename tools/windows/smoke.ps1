@@ -30,7 +30,7 @@ function Wait-GameLog([string]$Pattern, [int]$Seconds = 25) {
     throw "The game did not reach '$Pattern'."
 }
 
-function Read-MatchSamples([int]$Participant = 1, [switch]$CpuOnly) {
+function Read-MatchSamples([int]$Participant = 1, [switch]$CpuOnly, [int]$ExpectedId = 0x0E01) {
     foreach ($file in Get-ChildItem -LiteralPath $package -Filter 'ram-*.bin' -File) {
         if ($file.Length -ne 8MB -or $readSamples.Contains($file.Name)) { continue }
         try {
@@ -57,7 +57,7 @@ function Read-MatchSamples([int]$Participant = 1, [switch]$CpuOnly) {
         $action = [BitConverter]::ToUInt16($ram, ($fighter + 0x1E) -bxor 2)
         '{0} player{1}=0x{2:X4} action=0x{3:X4} active={4}' -f $file.Name, $Participant, $player, $action, $active |
             Add-Content -LiteralPath (Join-Path $Evidence 'ring-state.txt')
-        if ($active -and $player -eq 0x0E01) { $action }
+        if ($active -and $player -eq $ExpectedId) { $action }
     }
 }
 
@@ -139,7 +139,8 @@ function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = -1, [switch]$IncludeI
             # Once the last wrestler is confirmed, the selection buffer still holds IDs on the match card.
             if ($IncludeInactive -or ($null -ne $id -and ($Mode -eq -1 -or $currentMode -eq $Mode))) {
                 $selected = 0..49 | ForEach-Object { [BitConverter]::ToUInt16($ram, (0x0A4184 + 12 * $_) -bxor 2) }
-                return @{ Screen = $screen; Group = $group; Row = $row; Id = $id; Count = $count; Selected = $selected }
+                $rules = [BitConverter]::ToUInt16($ram, 0x0A4160 -bxor 2)
+                return @{ Screen = $screen; Group = $group; Row = $row; Id = $id; Count = $count; Selected = $selected; Rules = $rules }
             }
         }
         if ($game.HasExited) { break }
@@ -239,18 +240,20 @@ function Test-AdditionalRosterSelection {
     if ($null -eq $cursor.Id) {
         throw ('The test did not reach wrestler selection (screen {0:X2}).' -f $cursor.Screen)
     }
-    for ($page = 0; $page -lt 17 -and $cursor.Group -ne 17; ++$page) {
-        Press-GameKey 0x41 6 130
-        $cursor = Get-RosterCursor
+    if ($CustomRoster) {
+        for ($page = 0; $page -lt 17 -and $cursor.Group -ne 17; ++$page) {
+            Press-GameKey 0x41 6 130
+            $cursor = Get-RosterCursor
+        }
+        for ($row = 0; $row -lt 3 -and $cursor.Group -eq 17 -and $cursor.Id -eq '0000'; ++$row) {
+            Press-GameKey 0x53 5 130
+            $cursor = Get-RosterCursor
+        }
+        if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01' -or $cursor.Count -ne 0) {
+            throw 'The unfilled wrestler selector did not open on Iron Kite in Custom 1.'
+        }
+        Save-Screen 'mode-custom-roster'
     }
-    for ($row = 0; $row -lt 3 -and $cursor.Group -eq 17 -and $cursor.Id -eq '0000'; ++$row) {
-        Press-GameKey 0x53 5 130
-        $cursor = Get-RosterCursor
-    }
-    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01' -or $cursor.Count -ne 0) {
-        throw 'The unfilled wrestler selector did not open on Iron Kite in Custom 1.'
-    }
-    Save-Screen 'mode-custom-roster'
     if ($RosterSelection -eq 'ExtraPage') {
         Press-GameKey 0x44 7 130
         $cursor = Get-RosterCursor
@@ -277,13 +280,15 @@ function Test-AdditionalRosterSelection {
             throw 'The native Random control did not draw an installed custom wrestler.'
         }
         Save-Screen 'mode-random-custom'
-        $lineup = Confirm-RosterWrestler $cursor
         Write-CheckNotice 'Windows random roster selection' (
-            'The native Random control drew custom wrestler {0:X4} from the shared roster.' -f $lineup.Selected[0])
+            'The native Random control focused custom wrestler {0} from the shared roster.' -f $cursor.Id)
         return
     }
 
-    if ($RosterSelection -eq 'Elimination') {
+    if (!$CustomRoster) {
+        $first = [Convert]::ToUInt16($cursor.Id, 16)
+        $cursor = Confirm-RosterWrestler $cursor
+    } elseif ($RosterSelection -eq 'Elimination') {
         # The second red team member is a reserve for a later match. Put Iron Kite
         # first in the red lineup to exercise the opening match.
         $cursor = Confirm-RosterWrestler $cursor
@@ -320,10 +325,19 @@ function Test-AdditionalRosterSelection {
         Press-GameKey 0x20 10 250
     }
     foreach ($key in 0x20, 0x0D, 0x20, 0x0D, 0x20, 0x20) {
-        if (Select-String -LiteralPath $debugLog -Pattern $ringAction -Quiet) {
-            break
+        if ($CustomRoster) {
+            if (Select-String -LiteralPath $debugLog -Pattern $ringAction -Quiet) { break }
+        } elseif (@(Read-MatchSamples -Participant 1 -ExpectedId $first).Count -gt 0) {
+            Save-Screen 'mode-baseline-in-ring'
+            Write-CheckNotice 'Windows standard Elimination' 'The first native wrestler reached the ring with this control sequence.'
+            return
         }
         Press-GameKey $key 9 130 # Confirm the lineup and accept the match card.
+    }
+    if (!$CustomRoster) {
+        $state = Get-RosterCursor -IncludeInactive
+        throw ('Standard Roster did not reach the Elimination ring (screen {0:X2}, rules {1:X4}, {2} confirmed).' -f
+            $state.Screen, $state.Rules, $state.Count)
     }
     Wait-GameLog '\[roster\] match setup caw-iron-kite \(ID 0E01, attire [1-4]\)' 25
     Wait-GameLog $ringAction 30
@@ -425,6 +439,7 @@ Set-Content -LiteralPath $invalidRom -Value 'Invalid ROM test'
 $debugLog = Join-Path $package 'debug.log'
 $storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
 $registryFile = Join-Path $package 'wrestlers/registry.json'
+$useStoredRom = $CustomRoster -or $RosterSelection -eq 'Elimination'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -TypeDefinition @'
@@ -565,6 +580,8 @@ if ($CustomRoster) {
             $profile | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $folder.FullName 'wrestler.json')
         }
     }
+}
+if ($useStoredRom) {
     # Match an existing player's installation with a previously selected Deluxe ROM.
     Copy-Item -LiteralPath $validRom -Destination $storedRom -Force
 }
@@ -600,11 +617,12 @@ try {
     [void][VpwSmokeInput]::ShowWindow($gameWindow, 3) # Maximize on the runner's desktop.
     Start-Sleep -Seconds 4
     Save-Screen '01-launcher'
-    if ($CustomRoster) {
-        # The ordinary Play button must load the bundled wrestler on an existing ROM.
+    if ($useStoredRom) {
         if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
-        [VpwSmokeInput]::Click($gameWindow, 0.92, 0.95)
-        Wait-GameLog '\[boot\] launcher requested game start \(custom roster\)'
+        $buttonX = if ($CustomRoster) { 0.92 } else { 0.76 }
+        [VpwSmokeInput]::Click($gameWindow, $buttonX, 0.95)
+        $profileName = if ($CustomRoster) { 'custom roster' } else { 'standard roster' }
+        Wait-GameLog "\[boot\] launcher requested game start \($profileName\)"
     } else {
         $standardButtonX = 0.76
         Select-LauncherFile $invalidRom $standardButtonX
