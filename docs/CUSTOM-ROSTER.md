@@ -106,6 +106,15 @@ participant positions. Ring tests check the active fighter state as the match ru
 The runner downloads the verified Deluxe ROM from the private release. The distributable contains
 the game, runtime DLLs and Iron Kite's manifest. [Windows build and artifact guide](WINDOWS-BUILD.md)
 
+### Source-tagged Windows x64 preview results
+
+The extracted ZIP passed the standard Deluxe boot and match test on Windows with software Vulkan.
+Edit Mode opened a temporary `GUEST` page, then saved Iron Kite's height from 190 to 191 cm in
+`CUSTOM 1`. Iron Kite performed distinct actions in a Singles match. The restart restored the edit
+at ID `0E01`. The standard save hash, stock appearance records and all 16 Edit moves records
+matched their baseline. The `GUEST` fixture was created in the test installation.
+[Windows x64 build and tests](https://github.com/necaticturk-rwf/VPW-ROM-Data/actions/runs/47551971270)
+
 ### Windows x64 preview results
 
 | Check | Result |
