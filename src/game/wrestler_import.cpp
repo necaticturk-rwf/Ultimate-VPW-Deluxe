@@ -212,13 +212,14 @@ std::optional<wrestler_import::Report> wrestler_import::import_profiles(const Ro
         return std::nullopt;
     }
     const auto json = Json::parse(contents, nullptr, false);
-    if (!json.is_object() || !json.contains("format")) {
+    if (!json.is_object() || !json.contains("format") || !json["format"].is_string()) {
         error = "The profile file needs a Deluxe manifest or a Deluxe profile batch.";
         return std::nullopt;
     }
 
+    const std::string_view profile_format = json["format"].get_ref<const std::string&>();
     std::map<uint16_t, const Json*> profiles;
-    if (json["format"] == batch_format) {
+    if (profile_format == batch_format) {
         if (!json.contains("profiles") || !json["profiles"].is_array() || json["profiles"].size() > roster.entries.size()) {
             error = "The profile batch needs an array of source IDs and Deluxe profiles.";
             return std::nullopt;
@@ -232,7 +233,7 @@ std::optional<wrestler_import::Report> wrestler_import::import_profiles(const Ro
                 return std::nullopt;
             }
         }
-    } else if (selected.size() == 1 && (json["format"] == "vpw64deluxe-caw-1" || json["format"] == "vpw64deluxe-caw-2")) {
+    } else if (selected.size() == 1 && (profile_format == "vpw64deluxe-caw-1" || profile_format == "vpw64deluxe-caw-2")) {
         profiles.emplace(selected.front(), &json);
     } else {
         error = "Choose one Deluxe manifest for one row, or a profile batch for multiple rows.";
