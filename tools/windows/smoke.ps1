@@ -267,8 +267,9 @@ function Test-AdditionalRosterSelection {
         Press-GameKey 0x41 6 130 # Begin on a native promotion so a custom result must come from Random.
         $cursor = Get-RosterCursor
         if ($cursor.Group -ge 17) { throw 'Random did not start on a native promotion.' }
-        for ($draw = 0; $draw -lt 32 -and $cursor.Group -lt 17; ++$draw) {
-            Press-GameKey 0x26 5 130 # C-Up, Random.
+        for ($poll = 0; $poll -lt 36 -and $cursor.Group -lt 17; ++$poll) {
+            # The built-in scripted SDL pad sends C-Up every five seconds.
+            Start-Sleep -Seconds 5
             $cursor = Get-RosterCursor
         }
         Wait-GameLog '\[wcw\]\[input\] ch0 buttons=0008' 3
@@ -311,6 +312,13 @@ function Test-AdditionalRosterSelection {
     }
     $positions = if ($RosterSelection -eq 'Elimination') { '1' } else { '[2-4]' }
     $ringAction = "\[roster\] ring action player ($positions): caw-iron-kite \(([0-9A-F]{4})\)"
+    if ($RosterSelection -eq 'Elimination') {
+        Save-Screen 'mode-elimination-match-card'
+        # The native match card uses the Start, B, A sequence also used in tools/explore.sh.
+        Press-GameKey 0x0D 2 250
+        Press-GameKey 0xA0 2 250
+        Press-GameKey 0x20 10 250
+    }
     foreach ($key in 0x20, 0x0D, 0x20, 0x0D, 0x20, 0x20) {
         if (Select-String -LiteralPath $debugLog -Pattern $ringAction -Quiet) {
             break
@@ -497,13 +505,10 @@ public static class VpwSmokeInput {
     }
 
     public static void HoldKey(byte key, int milliseconds) {
-        // Windows distinguishes the cursor keys from the keypad with the extended scan-code flag.
-        uint mapped = MapVirtualKey(key, 4);
-        byte scan = (byte)mapped;
-        uint flags = (mapped & 0xff00u) == 0xe000u ? 1u : 0u;
-        keybd_event(key, scan, flags, UIntPtr.Zero);
+        byte scan = (byte)MapVirtualKey(key, 0);
+        keybd_event(key, scan, 0, UIntPtr.Zero);
         Thread.Sleep(milliseconds);
-        keybd_event(key, scan, flags | 2u, UIntPtr.Zero);
+        keybd_event(key, scan, 2, UIntPtr.Zero);
     }
 
     public static void Click(IntPtr window, double x, double y) {
@@ -571,11 +576,19 @@ $sampleTimes = if ($RosterSelection) {
     ((18..65 + 81..151) | ForEach-Object { $_ * 4000 }) -join ','
 } else { $null }
 $quitAfter = if ($RosterSelection) { 460 } elseif ($CustomRoster) { 585 } else { 245 }
+$scriptedPad = if ($RosterSelection -eq 'Random') {
+    ((0..44) | ForEach-Object {
+        $press = 145000 + $_ * 5000
+        "${press}:y"
+        "$($press + 170):"
+    }) -join ';'
+} else { $null }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
     WCW_ROSTER_TEST = if ($CustomRoster) { '1' } else { $null }
     WCW_QUIT_AFTER = [string]$quitAfter
+    VPW_INPUT_SCRIPT = $scriptedPad
     VPW_RAM_SNAP = $sampleTimes
 })
 
