@@ -131,6 +131,8 @@ def patch_roster(directory):
             # The group picker uses the normal native font and the extended group label.
             (0x8012F37C, "ctx->r4 = ADD32(ctx->r4, ctx->r2);",
                 "ctx->r4 = vpw64dx_roster_group_address(ADD32(ctx->r4, ctx->r2));"),
+            (0x8012F5E8, "ctx->r9 = ADD32(ctx->r9, -0X7028);",
+                f"ctx->r9 = {picker_address('ctx->r9', '-0X7028')};"),
             (0x8012F774, "ctx->r23 = MEM_HU(ctx->r23, -0X7028);",
                 f"ctx->r23 = MEM_HU({picker_address('ctx->r23', '-0X7028')}, 0);"),
         ],
