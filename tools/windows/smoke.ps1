@@ -111,7 +111,7 @@ function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3, [int]$HoldMillisec
     Start-Sleep -Seconds $SettlingSeconds
 }
 
-function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = 1) {
+function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = -1, [switch]$IncludeInactive) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $observed = 'no complete RAM sample'
     do {
@@ -137,7 +137,7 @@ function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = 1) {
                 }
             }
             # Once the last wrestler is confirmed, the selection buffer still holds IDs on the match card.
-            if ($Mode -eq -1 -or ($currentMode -eq $Mode -and $null -ne $id)) {
+            if ($IncludeInactive -or ($null -ne $id -and ($Mode -eq -1 -or $currentMode -eq $Mode))) {
                 $selected = 0..49 | ForEach-Object { [BitConverter]::ToUInt16($ram, (0x0A4184 + 12 * $_) -bxor 2) }
                 return @{ Screen = $screen; Group = $group; Row = $row; Id = $id; Count = $count; Selected = $selected }
             }
@@ -156,7 +156,7 @@ function Confirm-RosterWrestler([hashtable]$Cursor) {
     $expected = [Convert]::ToUInt16($Cursor.Id, 16)
     for ($tap = 0; $tap -lt 5; ++$tap) {
         Press-GameKey 0x20 6 130 # Select the wrestler, then confirm an available attire.
-        $lineup = Get-RosterCursor -Mode -1
+        $lineup = Get-RosterCursor -IncludeInactive
         if ($lineup.Count -gt $index -and $lineup.Selected[$index] -eq $expected) { return $lineup }
         if ($lineup.Count -gt $index) { break }
     }
@@ -165,15 +165,15 @@ function Confirm-RosterWrestler([hashtable]$Cursor) {
 }
 
 function Select-IronKiteForEdit {
-    $cursor = Get-RosterCursor
+    $cursor = Get-RosterCursor -Mode 1
     for ($step = 0; $step -lt 17 -and $cursor.Group -ne 17; ++$step) {
         Press-GameKey 0x41 6 130 # Scroll left through the available groups.
-        $cursor = Get-RosterCursor
+        $cursor = Get-RosterCursor -Mode 1
     }
     Wait-GameLog '\[roster\] selector opened Custom 1'
     for ($step = 0; $step -lt 4 -and $cursor.Id -ne '0E01'; ++$step) {
         Press-GameKey 0x53 5 130 # Move past the group header and Trade to the wrestler row.
-        $cursor = Get-RosterCursor
+        $cursor = Get-RosterCursor -Mode 1
     }
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') {
         throw 'Edit Mode did not offer Iron Kite in the native wrestler selector.'
@@ -221,30 +221,39 @@ function Test-AdditionalRosterSelection {
         Press-GameKey 0x20 12 130 # Exhibition match type menu.
         $options = @{ ExtraPage = 0; Watch = 0; Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
         for ($choice = 0; $choice -lt $options[$RosterSelection]; ++$choice) { Press-GameKey 0x53 4 130 }
-        if ($RosterSelection -eq 'Watch') {
-            Press-GameKey 0x20 10 130 # Single Match.
+        if ($RosterSelection -in 'Watch', 'Elimination') {
+            Press-GameKey 0x20 10 130 # Select the match type.
             Press-GameKey 0x20 10 130 # Default venue.
-            foreach ($choice in 1..2) { Press-GameKey 0x53 4 130 } # Select COM vs COM.
+            Press-GameKey 0x53 4 130 # Give the opponent to the CPU.
+            if ($RosterSelection -eq 'Watch') { Press-GameKey 0x53 4 130 }
         }
     }
     Save-Screen 'mode-menu'
-    $initial = '\[roster\] selected Custom 1 when opening wrestler selection'
-    for ($step = 0; $step -lt 10 -and !(Select-String -LiteralPath $debugLog -Pattern $initial -Quiet); ++$step) {
-        Press-GameKey 0x20 8 130 # Accept the defaults until wrestler selection opens.
-        if ($RosterSelection -eq 'Elimination' -and $step -eq 5 -and
-            !(Select-String -LiteralPath $debugLog -Pattern $initial -Quiet)) {
-            Press-GameKey 0x0D 8 130 # Accept the elimination team sizes.
-        }
+    $cursor = Get-RosterCursor -IncludeInactive
+    for ($step = 0; $step -lt 10 -and $null -eq $cursor.Id; ++$step) {
+        # Start also advances the Elimination team-size screen.
+        $key = if ($RosterSelection -eq 'Elimination' -and $step -eq 6) { 0x0D } else { 0x20 }
+        Press-GameKey $key 8 130
+        $cursor = Get-RosterCursor -IncludeInactive
     }
-    Wait-GameLog $initial
-    $cursor = Get-RosterCursor -Mode 0
+    if ($null -eq $cursor.Id) {
+        throw ('The test did not reach wrestler selection (screen {0:X2}).' -f $cursor.Screen)
+    }
+    for ($page = 0; $page -lt 17 -and $cursor.Group -ne 17; ++$page) {
+        Press-GameKey 0x41 6 130
+        $cursor = Get-RosterCursor
+    }
+    for ($row = 0; $row -lt 3 -and $cursor.Group -eq 17 -and $cursor.Id -eq '0000'; ++$row) {
+        Press-GameKey 0x53 5 130
+        $cursor = Get-RosterCursor
+    }
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01' -or $cursor.Count -ne 0) {
         throw 'The unfilled wrestler selector did not open on Iron Kite in Custom 1.'
     }
     Save-Screen 'mode-custom-roster'
     if ($RosterSelection -eq 'ExtraPage') {
         Press-GameKey 0x44 7 130
-        $cursor = Get-RosterCursor -Mode 0
+        $cursor = Get-RosterCursor
         if ($cursor.Group -ne 18 -or $cursor.Id -ne '0E09') {
             throw ('Custom 2 did not expose the ninth manifest (group {0}, ID {1}).' -f $cursor.Group, $cursor.Id)
         }
@@ -256,12 +265,12 @@ function Test-AdditionalRosterSelection {
     }
 
     Press-GameKey 0x44 8 130 # Select the first native group for the first participant.
-    $cursor = Get-RosterCursor -Mode 0
+    $cursor = Get-RosterCursor
     if ($cursor.Group -eq 17) { throw 'The group selector did not move to a native group.' }
     $cursor = Confirm-RosterWrestler $cursor
     if ($cursor.Count -ne 1) { throw 'The test did not stop after confirming the first fighter.' }
     Press-GameKey 0x41 8 130 # Wrap back to the custom group for the second participant.
-    $cursor = Get-RosterCursor -Mode 0
+    $cursor = Get-RosterCursor
     if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'The second position could not select Iron Kite.' }
     Save-Screen 'mode-iron-kite-second-position'
     $cursor = Confirm-RosterWrestler $cursor
@@ -272,7 +281,7 @@ function Test-AdditionalRosterSelection {
 
     while ($cursor.Id -and $cursor.Count -lt 10) {
         Press-GameKey 0x44 6 130 # Use a native group for each remaining position.
-        $cursor = Confirm-RosterWrestler (Get-RosterCursor -Mode 0)
+        $cursor = Confirm-RosterWrestler (Get-RosterCursor)
     }
     $started = '\[roster\] match player ([2-4]): caw-iron-kite \(ID 0E01\)'
     $ringAction = '\[roster\] ring action player [2-4]: caw-iron-kite'
