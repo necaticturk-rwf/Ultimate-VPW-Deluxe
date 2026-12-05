@@ -6,22 +6,22 @@ to parts supplied by the Deluxe ROM.
 
 1. Extract the Windows ZIP into a writable folder.
 2. Open `VPW64Deluxe.exe` and choose **Play**. On the first launch, select your local Deluxe ROM when prompted.
-3. Open **Exhibition → Single Match**. The first wrestler selection opens on **CUSTOM 1** with
-   Iron Kite ready in the first slot. Use D-pad Left and Right (`A` and `D` on the keyboard) to
-   move between groups.
+3. Select **CUSTOM 1** from the promotion picker in the wrestler selector or in **Edit Mode**.
+   D-pad Left and Right (`A` and `D` on the keyboard) also move between groups. The first normal
+   match selector opens on **CUSTOM 1** when custom wrestlers are installed.
 
 Iron Kite is installed in `wrestlers/caw-iron-kite/` in the ZIP. Use **Import Wrestler** to add
 another compatible manifest. The launcher copies it to `wrestlers/<id>/wrestler.json` beside
-the EXE on a portable installation. The library holds up to 16 wrestlers in **CUSTOM 1** and
-**CUSTOM 2**. The second group appears once the first is full. To remove a wrestler, close the
-game and move its folder outside `wrestlers`. Adding or removing an ID selects a save profile
-for the resulting slot assignments.
+the EXE on a portable installation. The selector adds pages of up to eight wrestlers as the
+library grows. To hide a wrestler, close the game and move its manifest folder outside `wrestlers`.
+The registry keeps the wrestler's ID and records so saved events and results can still resolve it.
 
 **Standard Roster** opens the standard Deluxe save. With installed wrestlers, **Play** uses a
-profile under `saves/custom-rosters/`. When creating a profile, the launcher copies the current
-standard save if it exists. This carries over existing Edit wrestlers and unlocks. Later sessions
-with the same set of wrestler IDs open that profile. Installation, selection and match diagnostics
-appear in `debug.log` beside the EXE.
+profile under `saves/custom-rosters/registry/`. On first use it copies the earlier custom profile
+for the same set of installed manifests, or the standard Deluxe save when that earlier profile is
+absent. This carries over existing Edit wrestlers and unlocks. Subsequent roster changes use the
+same profile. Keep `wrestlers/registry.json` and the corresponding save folder together when moving
+the game. Installation, selection, editing and match diagnostics appear in `debug.log` beside the EXE.
 
 ## Manifest format
 
@@ -32,15 +32,29 @@ The 215-byte appearance record holds the four native Edit attires and in-game na
 four-byte checksums. Use records for original wrestlers created for the supported Deluxe
 version. The display name labels the import and the native name appears in the game.
 
-The launcher sorts the manifest IDs. The runtime decodes the appearance and moves into separate
-memory and assigns ID4 values `0x0E01` through `0x0E10` and corresponding ID2 values `0x83`
-through `0x92`. The match selector adds these rows after the 17 Deluxe groups. Deluxe keeps
-its regular roster, all 16 Edit slots and the Controller Pak IDs. The VPW2 decompilation
-helped locate the native data and Ultimate No Mercy informed the folder and ID design.
+## Registry and native records
 
-## Scope of the preview
+The registry allocates ID4 values `0x0E01` through `0x0E78` and their compact ID2 equivalents
+`0x83` through `0xFA`. A manifest's ID maps to the same entry across sessions. An entry retains
+its assignment when its manifest goes missing. The selector has a five-bit group field. With 17
+native groups, this provides 15 additional pages and 120 persistent slots. Visible group order and
+membership are derived from the currently installed manifests.
 
-The first supported path is Exhibition Single Match with up to two custom groups. Manifests
-use Deluxe's native appearance and move records. The engine resolves their parts through the
-Deluxe ROM. External ROM import, custom models, portraits, and support for other game modes
-remain separate work.
+Native group enumeration, short and full ID conversion, eligibility checks, appearance and moves
+lookups all use the registry. The match engine reads the same appearance and move records as the
+editor. Stable relocation keeps its cartridge group rules because it rewrites the native stable
+table. Visual parts are resolved through the Deluxe ROM.
+
+The editor copies the decoded records into its usual working buffers and commits them through the
+native wrestler save call. Edits are stored under the permanent ID in `wrestlers/registry.json`.
+The registry also keeps ranking rows and the full IDs for the seven-bit fields in saved match
+history and event records. Those IDs are restored against the matching packed native record. League
+and tournament saves have byte-wide participant fields. The standalone Deluxe save and installed
+manifest files remain suitable for use with the original roster path.
+
+## Verification
+
+The Windows workflow tests the portable launcher and runs gameplay checks from the extracted ZIP.
+The runner downloads the verified Deluxe ROM from the private release. The distributable contains
+the game, runtime DLLs and Iron Kite's manifest. See [WINDOWS-BUILD.md](WINDOWS-BUILD.md) for the
+workflow and test artifact locations.

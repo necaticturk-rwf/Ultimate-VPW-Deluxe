@@ -103,6 +103,55 @@ function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3, [int]$HoldMillisec
     Start-Sleep -Seconds $SettlingSeconds
 }
 
+function Get-RosterCursor {
+    $line = Select-String -LiteralPath $debugLog -Pattern '\[roster\] cursor screen=' | Select-Object -Last 1
+    if ($line.Line -match 'group=(\d+) row=(\d+) ID=([0-9A-F]{4})$') {
+        return @{ Group = [int]$Matches[1]; Row = [int]$Matches[2]; Id = $Matches[3] }
+    }
+    throw 'The native roster cursor did not report its current row.'
+}
+
+function Test-RosterEditor {
+    foreach ($step in 1..3) { Press-GameKey 0x53 3 } # Move from Exhibition to Edit Mode.
+    Press-GameKey 0x20 16
+    Wait-GameLog '\[roster\] cursor screen=' 25
+    Save-Screen 'edit-native-roster'
+    if ((Get-RosterCursor).Group -ne 17) { Press-GameKey 0x41 10 } # Wrap from AJPW 1.
+    Wait-GameLog '\[roster\] selector opened Custom 1'
+    for ($step = 0; $step -lt 4 -and (Get-RosterCursor).Id -ne '0E01'; ++$step) {
+        Press-GameKey 0x53 4 # Move past the group header and Trade to the wrestler row.
+    }
+    $cursor = Get-RosterCursor
+    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') {
+        throw 'Edit Mode did not offer Iron Kite in the native wrestler selector.'
+    }
+    Save-Screen 'edit-iron-kite'
+    Press-GameKey 0x20 16
+    Wait-GameLog '\[roster\] opened editor for caw-iron-kite \(ID 0E01, height 190 cm\)'
+    Save-Screen 'edit-iron-kite-fields'
+    Press-GameKey 0x20 15 # Profile.
+    Press-GameKey 0x53 4 # Short Name.
+    Press-GameKey 0x53 4 # Height.
+    Press-GameKey 0x20 9
+    Press-GameKey 0x53 4 # 190 cm to 191 cm.
+    Save-Screen 'edit-iron-kite-height'
+    Press-GameKey 0x20 11 # Apply the slider.
+    Press-GameKey 0x0D 4 # Focus Accept on Profile.
+    Press-GameKey 0x20 16
+    Press-GameKey 0x0D 4 # Focus Accept on the character editor.
+    Press-GameKey 0x20 14
+    Wait-GameLog '\[roster\] saved edit for caw-iron-kite \(ID 0E01, height 191 cm\)'
+    $registry = Get-Content -LiteralPath $registryFile -Raw | ConvertFrom-Json
+    $slot = $registry.slots[0]
+    # Four 62-byte attires precede the native profile and moves. Height is relative to 150 cm.
+    if ($slot.id -ne 'caw-iron-kite' -or $slot.edit.Length -ne 880 -or $slot.edit.Substring(496, 4) -ne '0029') {
+        throw 'The registry did not record the edited height for Iron Kite.'
+    }
+    Write-CheckNotice 'Windows Edit Mode' 'Iron Kite appeared in Custom 1 and the native Profile editor saved the height change from 190 to 191 cm.'
+    Press-GameKey 0xA0 16 # Leave the wrestler selector.
+    foreach ($step in 1..3) { Press-GameKey 0x57 3 } # Return to Exhibition.
+}
+
 function Select-LauncherFile([string]$Path, [double]$ButtonX) {
     if (!$shell.AppActivate($game.Id)) { throw 'Could not activate the launcher window.' }
     [VpwSmokeInput]::Click($gameWindow, $ButtonX, 0.95)
@@ -180,6 +229,7 @@ Copy-Item -LiteralPath $Rom -Destination $validRom
 Set-Content -LiteralPath $invalidRom -Value 'Invalid ROM test'
 $debugLog = Join-Path $package 'debug.log'
 $storedRom = Join-Path $package 'tanooki.vpw64deluxe.z64'
+$registryFile = Join-Path $package 'wrestlers/registry.json'
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -TypeDefinition @'
@@ -315,11 +365,12 @@ if ($CustomRoster) {
 }
 
 $readSamples = [Collections.Generic.HashSet[string]]::new()
-$sampleTimes = if ($CustomRoster) { (55..95 | ForEach-Object { $_ * 4000 }) -join ',' } else { $null }
-$quitAfter = if ($CustomRoster) { 365 } else { 245 }
+$sampleTimes = if ($CustomRoster) { (81..151 | ForEach-Object { $_ * 4000 }) -join ',' } else { $null }
+$quitAfter = if ($CustomRoster) { 585 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
+    WCW_ROSTER_TEST = if ($CustomRoster) { '1' } else { $null }
     WCW_QUIT_AFTER = [string]$quitAfter
     VPW_RAM_SNAP = $sampleTimes
 })
@@ -366,6 +417,8 @@ try {
     Save-Screen '04-title'
     Press-GameKey 0x0D 15 # Start, then wait for the menu animation.
     Save-Screen '05-main-menu'
+
+    if ($CustomRoster) { Test-RosterEditor }
 
     Press-GameKey 0x20 12 # A, Exhibition.
     Save-Screen '06-exhibition'
@@ -421,7 +474,7 @@ try {
     Wait-GameLog '\[wcw\]\[input\] ch0 buttons=(1000|8000)'
     # A window close opens the game's Quit/Cancel dialog. The timed exit drives
     # the same shutdown as confirming Quit, and allows the save writer to finish.
-    $exitWaitMilliseconds = if ($CustomRoster) { 175000 } else { 120000 }
+    $exitWaitMilliseconds = ($quitAfter + 15) * 1000
     if (!$game.WaitForExit($exitWaitMilliseconds) -or $game.ExitCode -ne 0) {
         throw 'The Windows game failed to exit cleanly.'
     }
@@ -441,18 +494,34 @@ try {
             }
             $baselineBytes = [IO.File]::ReadAllBytes($BaselineSave)
             $rosterBytes = [IO.File]::ReadAllBytes($rosterSaves[0].FullName)
-            # Compare the appearance and moves records for all 16 native Edit wrestlers.
-            foreach ($range in @(@{ Offset = 0x20 + 98 * 215; Size = 16 * 215 },
+            # Compare all 114 stock appearance records and the moves for all 16 Edit wrestlers.
+            foreach ($range in @(@{ Offset = 0x20; Size = 114 * 215 },
                                   @{ Offset = 0x20 + 0x5FBE; Size = 16 * 184 })) {
                 $last = $range.Offset + $range.Size - 1
                 if ($rosterBytes.Length -le $last -or
                     [Convert]::ToHexString([byte[]]$rosterBytes[$range.Offset..$last]) -ne
                     [Convert]::ToHexString([byte[]]$baselineBytes[$range.Offset..$last])) {
-                    throw 'An existing Edit wrestler record changed in the custom roster save.'
+                    throw 'A stock wrestler or Edit record changed in the custom roster save.'
                 }
             }
-            Write-CheckNotice 'Native Edit slots' 'The standard save and the appearance and moves data of all 16 Edit wrestlers matched.'
+            Write-CheckNotice 'Native roster and Edit slots' 'The standard save, 114 appearance records and the moves in all 16 Edit slots matched.'
         }
+        Copy-Item -LiteralPath $debugLog -Destination (Join-Path $Evidence 'first-boot.log')
+        Remove-Item -LiteralPath $debugLog
+        $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
+            WCW_AUTOBOOT = $null
+            WCW_QUIT_AFTER = '55'
+            VPW_RAM_SNAP = $null
+        })
+        Wait-GameLog '\[wcw\] create_render_context done' 30
+        $game.Refresh()
+        if (!$game.MainWindowHandle -or !$shell.AppActivate($game.Id)) { throw 'The restarted game window did not appear.' }
+        [void][VpwSmokeInput]::ShowWindow($game.MainWindowHandle, 3)
+        Start-Sleep -Seconds 4
+        [VpwSmokeInput]::Click($game.MainWindowHandle, 0.92, 0.95)
+        Wait-GameLog '\[roster\] restored edit for caw-iron-kite \(ID 0E01, height 191 cm\)' 35
+        if (!$game.WaitForExit(60000) -or $game.ExitCode -ne 0) { throw 'The restarted game did not exit cleanly.' }
+        Write-CheckNotice 'Windows roster restart' 'The game loaded the edited 191 cm profile from the same permanent ID after restarting.'
     } else {
         if ($log -match '\[roster\] (prepared |caw-iron-kite loaded)') {
             throw 'The Standard Roster button started a custom roster.'

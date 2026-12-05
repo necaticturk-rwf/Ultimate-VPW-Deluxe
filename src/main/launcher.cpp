@@ -97,7 +97,7 @@ namespace {
         if (valid) {
             st.rom_status->set_text("ROM verified");
             st.rom_status->set_color(good);
-            st.rom_file->set_text("Play includes installed wrestlers in Exhibition. Standard Roster opens the original roster.");
+            st.rom_file->set_text("Play opens your roster and saves. Standard Roster opens the original Deluxe profile.");
             st.play->set_text("PLAY");
         } else {
             st.rom_status->set_text("No ROM yet");

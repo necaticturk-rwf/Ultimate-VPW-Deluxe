@@ -2,8 +2,8 @@ name: Windows x64 portable
 
 on:
   push:
-    # The private ROM repository calls this workflow for the roster branch.
-    branches: ['**', '!codex/expandable-roster']
+    # The private ROM repository calls this workflow for the roster previews.
+    branches: ['**', '!codex/expandable-roster', '!codex/full-roster-integration']
     paths:
       - '.github/workflows/windows-x64.yml'
       - 'CMakeLists.txt'
@@ -94,9 +94,9 @@ jobs:
             -BaselineSave work/windows-smoke-baseline.bin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Play a match with the independent roster
+      - name: Edit, play and restore the independent wrestler
         if: steps.smoke.conclusion == 'success'
-        timeout-minutes: 8
+        timeout-minutes: 14
         run: |
           pwsh -NoProfile -STA -File tools/windows/smoke.ps1 `
             -Archive dist/Ultimate-VPW-Deluxe-Windows-x64.zip `

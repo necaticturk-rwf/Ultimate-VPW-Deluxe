@@ -1,5 +1,13 @@
 # Changelog
 
+## Full roster integration preview
+
+- Installed wrestlers get permanent independent IDs that survive additions and removals in the library.
+- The native roster selector and random opponent selection read the custom groups. Additional pages appear in groups of eight.
+- Edit Mode commits custom wrestler appearance and moves through the game's normal editor. The registry stores the edited records beside the game.
+- Custom wrestlers have their own ranking records. Match history and event saves can restore custom IDs from the registry alongside the Deluxe save.
+- **Play** uses a persistent roster save instead of changing save profiles when the library changes. It copies the matching first-preview save on first use when available.
+
 ## Custom roster preview
 
 - **Play** loads installed wrestlers. **Standard Roster** opens the original Deluxe roster.
