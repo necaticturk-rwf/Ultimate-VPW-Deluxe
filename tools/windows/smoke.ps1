@@ -5,7 +5,9 @@ param(
     [Parameter(Mandatory)][string]$Rom,
     [Parameter(Mandatory)][string]$Evidence,
     [string]$BaselineSave,
-    [switch]$CustomRoster
+    [switch]$CustomRoster,
+    [ValidateSet('Tag', 'ThreeWay', 'BattleRoyal', 'Elimination', 'League', 'Tournament')]
+    [string]$RosterSelection
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,16 +105,18 @@ function Press-GameKey([byte]$Key, [int]$SettlingSeconds = 3, [int]$HoldMillisec
     Start-Sleep -Seconds $SettlingSeconds
 }
 
-function Get-RosterCursor([int]$Seconds = 20) {
+function Get-RosterCursor([int]$Seconds = 20, [int]$Mode = 1) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $observed = 'no complete RAM sample'
     do {
         $file = Get-ChildItem -LiteralPath $package -Filter 'ram-*.bin' -File |
             Where-Object Length -eq 8MB | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
         if ($file) {
             try { $ram = [IO.File]::ReadAllBytes($file.FullName) } catch [IO.IOException] { continue }
             $screen = [BitConverter]::ToUInt16($ram, 0x3ED34 -bxor 2)
-            $mode = [BitConverter]::ToUInt32($ram, 0x179060)
-            if ($screen -eq 0x18 -and $mode -eq 1) {
+            $currentMode = [BitConverter]::ToUInt32($ram, 0x179060)
+            $observed = 'screen=0x{0:X}, mode=0x{1:X}' -f $screen, $currentMode
+            if ($screen -in 0x13, 0x14, 0x18 -and $currentMode -eq $Mode) {
                 # Read the active selector's cursor and tile ID in the native menu work area.
                 $menu = 0x176640 + $screen * 0x138
                 $group = [BitConverter]::ToUInt16($ram, 0x0A4168 -bxor 2)
@@ -120,14 +124,15 @@ function Get-RosterCursor([int]$Seconds = 20) {
                 $tiles = [BitConverter]::ToUInt32($ram, $menu + 0x14) -band 0x1FFFFFFF
                 if ($row -ge 0 -and $row -lt 12 -and $tiles -gt 0 -and $tiles -le 0x7FF000) {
                     $id = [BitConverter]::ToUInt16($ram, ($tiles + $row * 0x88 + 0x62) -bxor 2)
-                    return @{ Group = $group; Row = $row; Id = ('{0:X4}' -f $id) }
+                    $selected = 0..3 | ForEach-Object { [BitConverter]::ToUInt16($ram, (0x0A4184 + 12 * $_) -bxor 2) }
+                    return @{ Group = $group; Row = $row; Id = ('{0:X4}' -f $id); Selected = $selected }
                 }
             }
         }
         if ($game.HasExited) { break }
         Start-Sleep -Milliseconds 250
     } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
-    throw 'Edit Mode did not report a native wrestler selector cursor.'
+    throw "The native wrestler selector did not report a cursor ($observed)."
 }
 
 function Select-IronKiteForEdit {
@@ -176,6 +181,46 @@ function Test-RosterEditor {
     Write-CheckNotice 'Windows Edit Mode' 'Iron Kite appeared in Custom 1 and the native Profile editor saved the height change from 190 to 191 cm.'
     Press-GameKey 0xA0 16 # Leave the wrestler selector.
     foreach ($step in 1..3) { Press-GameKey 0x57 3 } # Return to Exhibition.
+}
+
+function Test-AdditionalRosterSelection {
+    if ($RosterSelection -in 'League', 'Tournament') {
+        if ($RosterSelection -eq 'Tournament') { Press-GameKey 0x44 3 }
+        Press-GameKey 0x53 3
+        Press-GameKey 0x20 14
+    } else {
+        Press-GameKey 0x20 14 # Exhibition match type menu.
+        $options = @{ Tag = 1; ThreeWay = 2; BattleRoyal = 3; Elimination = 4 }
+        for ($choice = 0; $choice -lt $options[$RosterSelection]; ++$choice) { Press-GameKey 0x53 3 }
+    }
+    Save-Screen 'mode-menu'
+    $initial = '\[roster\] selected Custom 1 when opening wrestler selection'
+    for ($step = 0; $step -lt 8 -and !(Select-String -LiteralPath $debugLog -Pattern $initial -Quiet); ++$step) {
+        Press-GameKey 0x20 14 # Accept the defaults until wrestler selection opens.
+    }
+    Wait-GameLog $initial
+    $cursor = Get-RosterCursor -Mode 0
+    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'Iron Kite was missing from Custom 1.' }
+    Save-Screen 'mode-custom-roster'
+
+    Press-GameKey 0x44 8 # Select the first native group for the first participant.
+    $cursor = Get-RosterCursor -Mode 0
+    if ($cursor.Group -eq 17) { throw 'The group selector did not move to a native group.' }
+    Press-GameKey 0x20 8 # Choose the wrestler.
+    Press-GameKey 0x20 10 # Choose their first attire.
+    $cursor = Get-RosterCursor -Mode 0
+    if ($cursor.Selected[0] -le 0 -or $cursor.Selected[0] -eq 0x0E01 -or $cursor.Selected[0] -eq 0xFFFF) {
+        throw 'The first position did not retain the selected native wrestler.'
+    }
+    Press-GameKey 0x41 8 # Wrap back to the custom group for the second participant.
+    $cursor = Get-RosterCursor -Mode 0
+    if ($cursor.Group -ne 17 -or $cursor.Id -ne '0E01') { throw 'The second position could not select Iron Kite.' }
+    Save-Screen 'mode-iron-kite-second-position'
+    Press-GameKey 0x20 8
+    Press-GameKey 0x20 10
+    $cursor = Get-RosterCursor -Mode 0
+    if ($cursor.Selected[1] -ne 0x0E01) { throw 'The second position did not retain Iron Kite in the native lineup.' }
+    Write-CheckNotice "Windows $RosterSelection selection" 'The native lineup accepted a stock wrestler in the first position and Iron Kite (ID 0E01) in the second.'
 }
 
 function Select-LauncherFile([string]$Path, [double]$ButtonX) {
@@ -364,7 +409,7 @@ $renderEnvironment = @{
     VK_ICD_FILENAMES = $driver
     VPW_MUTE = '1'
 }
-if ($CustomRoster -and !$BaselineSave) {
+if ($CustomRoster -and !$BaselineSave -and !$RosterSelection) {
     # Seed an ordinary Deluxe save when this test is run against a retained ZIP on its own.
     $seed = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
         WCW_AUTOBOOT = $validRom
@@ -391,10 +436,12 @@ if ($CustomRoster) {
 }
 
 $readSamples = [Collections.Generic.HashSet[string]]::new()
-$sampleTimes = if ($CustomRoster) {
-    ((18..45 + 81..151) | ForEach-Object { $_ * 4000 }) -join ','
+$sampleTimes = if ($RosterSelection) {
+    (16..95 | ForEach-Object { $_ * 4000 }) -join ','
+} elseif ($CustomRoster) {
+    ((18..65 + 81..151) | ForEach-Object { $_ * 4000 }) -join ','
 } else { $null }
-$quitAfter = if ($CustomRoster) { 585 } else { 245 }
+$quitAfter = if ($RosterSelection) { 330 } elseif ($CustomRoster) { 585 } else { 245 }
 $game = Start-Process -FilePath (Join-Path $package 'VPW64Deluxe.exe') -PassThru -WorkingDirectory $romFolder -Environment ($renderEnvironment + @{
     WCW_AUTOBOOT = $null
     WCW_INPUT_LOG = '1'
@@ -446,6 +493,10 @@ try {
     Press-GameKey 0x0D 15 # Start, then wait for the menu animation.
     Save-Screen '05-main-menu'
 
+    if ($RosterSelection) {
+        Test-AdditionalRosterSelection
+        return
+    }
     if ($CustomRoster) { Test-RosterEditor }
 
     Press-GameKey 0x20 12 # A, Exhibition.
